@@ -1,0 +1,18 @@
+# macOS with Apple Silicon and 16-64 GB or more unified memory (llama-server with Metal).
+# Copy to ./localforge.yaml or ~/.config/localforge/localforge.yaml and set the model paths.
+# max_context is a ceiling: LocalForge lowers it when less memory is free.
+# LocalForge budgets 75% of the unified memory. Suggested model files: up to about half of the RAM.
+models:
+  planner:
+    engine: llama-server
+    path: ~/models/planner.gguf
+    max_context: 65536
+    temperature: 0.3
+  builder:
+    engine: llama-server
+    path: ~/models/builder.gguf
+    max_context: 131072
+    is_moe: false
+    temperature: 0.6
+hardware:
+  min_reserve_mib: 2048

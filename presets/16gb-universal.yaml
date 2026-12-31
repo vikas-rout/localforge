@@ -1,0 +1,18 @@
+# 16 GB VRAM on any GPU without Basalt support (llama-server with CUDA, ROCm or Vulkan).
+# Copy to ./localforge.yaml or ~/.config/localforge/localforge.yaml and set the model paths.
+# max_context is a ceiling: LocalForge lowers it when less memory is free.
+# Suggested model files: planner up to about 11 GB; builder a mixture-of-experts model, experts in RAM.
+models:
+  planner:
+    engine: llama-server
+    path: ~/models/planner.gguf
+    max_context: 65536
+    temperature: 0.3
+  builder:
+    engine: llama-server
+    path: ~/models/builder.gguf
+    max_context: 131072
+    is_moe: true
+    temperature: 0.6
+hardware:
+  min_reserve_mib: 1024

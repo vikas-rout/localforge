@@ -1,0 +1,50 @@
+# LocalForge configuration. Every key is optional; the values shown are the defaults unless noted.
+# Location: ./localforge.yaml, ~/.config/localforge/localforge.yaml, or --config / LOCALFORGE_CONFIG.
+# "~" and environment variables work in every path. Ready-made files for your GPU are in presets/.
+
+server:
+  host: 127.0.0.1        # the router has no authentication; keep it on this computer
+  port: 8080
+
+llama_server:
+  binary: llama-server   # name on PATH or full path; or LOCALFORGE_LLAMA_SERVER
+  port: 8082
+  extra_args: []         # added to every llama-server start
+
+basalt:                  # optional, NVIDIA compute capability 12.0+ only
+  binary: basalt         # or LOCALFORGE_BASALT
+  port: 8081
+
+models:
+  planner:
+    engine: auto         # auto | llama-server | basalt (auto picks Basalt for .basalt files)
+    path: ~/models/planner.gguf            # no default
+    max_context: 65536   # ceiling; lowered automatically when less VRAM is free
+    temperature: 0.3
+  builder:
+    engine: auto
+    path: ~/models/builder.gguf            # no default
+    # fallback_path: ~/models/builder.gguf # GGUF to use when path is a .basalt file and Basalt cannot run
+    # mmproj: ~/models/builder-mmproj.gguf # vision projector for llama-server
+    max_context: 131072
+    is_moe: false        # true keeps mixture-of-experts weights in RAM
+    temperature: 0.6
+    extra_args: []
+
+hardware:
+  min_reserve_mib: 1024
+  # vram_total_mib: 16384 # set this if doctor reports "memory unknown"
+
+studio:
+  comfyui_url: http://127.0.0.1:8188       # or LOCALFORGE_COMFYUI_URL
+  timeout_sec: 1800
+  # image_workflow: ~/workflows/image.json # your own workflow, saved with "Export (API)"
+  # video_workflow: ~/workflows/video.json
+  variables:             # values for %NAME% placeholders in the workflows
+    CHECKPOINT: image_model.safetensors
+    VIDEO_MODEL: video_model.safetensors
+    VIDEO_TEXT_ENCODER: video_text_encoder.safetensors
+    VIDEO_VAE: video_vae.safetensors
+
+startup_timeout_sec: 600
+loop_threshold: 2        # identical failures in a row before the model gets a hint

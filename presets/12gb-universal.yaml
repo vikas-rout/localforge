@@ -1,0 +1,18 @@
+# Mid tier: discrete GPU with about 12 GB VRAM, any vendor.
+# Copy to ./localforge.yaml or ~/.config/localforge/localforge.yaml and set the model paths.
+# max_context is a ceiling: LocalForge lowers it when less memory is free.
+# Suggested model files: up to about 8 GB, or a larger mixture-of-experts model with is_moe: true.
+models:
+  planner:
+    engine: llama-server
+    path: ~/models/planner.gguf
+    max_context: 65536
+    temperature: 0.3
+  builder:
+    engine: llama-server
+    path: ~/models/builder.gguf
+    max_context: 65536
+    is_moe: false
+    temperature: 0.6
+hardware:
+  min_reserve_mib: 1024

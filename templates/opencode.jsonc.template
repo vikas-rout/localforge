@@ -1,0 +1,64 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "localforge": {
+      "name": "LocalForge",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "compatibility": { "reasoningField": "reasoning_content" },
+      // A model swap can take minutes, so the wait for the first byte has no limit.
+      "settings": {
+        "baseURL": "http://127.0.0.1:8080/v1",
+        "apiKey": "local",
+        "headerTimeout": false,
+        "chunkTimeout": false
+      },
+      "models": {
+        "planner": {
+          "name": "LocalForge Planner",
+          "limit": { "context": 65536, "output": 16384 },
+          "body": { "temperature": 0.3 }
+        },
+        "builder": {
+          "name": "LocalForge Builder",
+          "limit": { "context": 131072, "output": 16384 },
+          "body": { "temperature": 0.6 }
+        }
+      }
+    }
+  },
+  "agents": {
+    "plan": {
+      "description": "Explores the code and writes BLUEPRINT.md",
+      "mode": "primary",
+      "model": "localforge/planner",
+      "request": { "body": { "temperature": 0.3 } },
+      "system": "You plan changes; you never implement them. Start with ast_map to find the relevant code, then read only what you need. Ask when a requirement is ambiguous. Write the plan to BLUEPRINT.md, the only file you may edit. Include: the goal in one sentence, the files to change with exact symbols, ordered steps small enough to verify one at a time, edge cases, and the command that proves the work is done. Prefer the smallest change that fits the existing design. Do not paste long code. Finish by telling the user to switch to the build agent.",
+      // The last matching rule wins.
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "edit", "resource": "BLUEPRINT.md", "effect": "allow" },
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "localforge_hashline_edit", "resource": "*", "effect": "deny" },
+        { "action": "localforge_verify_build", "resource": "*", "effect": "deny" },
+        { "action": "localforge_generate_asset", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "build": {
+      "description": "Implements BLUEPRINT.md and verifies each step",
+      "mode": "primary",
+      "model": "localforge/builder",
+      "request": { "body": { "temperature": 0.6 } },
+      "system": "You implement changes. If BLUEPRINT.md exists, follow it step by step. Use ast_map to locate code and hashline_edit to read and edit it: copy anchors exactly as shown, and read again after a hash mismatch. Write complete code without placeholders and match the existing style. After each step run verify_build. If the same error_fingerprint appears twice, stop repeating the fix: re-read the code and find a different root cause. Use generate_asset only when an image or video is requested. Never claim success while verify_build fails. End with a short summary of what changed."
+    }
+  },
+  "tool_output": { "max_lines": 400, "max_bytes": 20480 },
+  "mcp": {
+    "servers": {
+      "localforge": {
+        "type": "local",
+        "command": ["localforge", "mcp"],
+        "codemode": false
+      }
+    }
+  }
+}

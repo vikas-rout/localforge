@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.localforge/
+.claude/settings.local.json
+*.egg-info/
+/localforge.yaml

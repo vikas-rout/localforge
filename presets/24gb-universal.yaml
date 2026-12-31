@@ -1,0 +1,20 @@
+# High tier: 24 GB VRAM or more, any vendor.
+# Copy to ./localforge.yaml or ~/.config/localforge/localforge.yaml and set the model paths.
+# max_context is a ceiling: LocalForge lowers it when less memory is free.
+# Suggested model files: up to about 18 GB.
+# On a compute capability 12.0+ NVIDIA GPU you can point builder.path at a .basalt file, set
+# engine: auto and keep the GGUF as fallback_path.
+models:
+  planner:
+    engine: llama-server
+    path: ~/models/planner.gguf
+    max_context: 131072
+    temperature: 0.3
+  builder:
+    engine: llama-server
+    path: ~/models/builder.gguf
+    max_context: 131072
+    is_moe: false
+    temperature: 0.6
+hardware:
+  min_reserve_mib: 1024
