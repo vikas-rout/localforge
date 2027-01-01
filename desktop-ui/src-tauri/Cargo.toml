@@ -1,6 +1,6 @@
 [package]
 name = "localforge-desktop"
-version = "0.3.0"
+version = "0.4.0"
 description = "Desktop control center for LocalForge"
 authors = ["LocalForge contributors"]
 license = "MIT"

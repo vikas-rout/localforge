@@ -59,6 +59,9 @@
   .field {
     @apply h-9 w-full min-w-0 rounded-lg border border-line bg-canvas px-3 text-ink placeholder:text-zinc-500 disabled:opacity-45;
   }
+  textarea.field {
+    @apply h-auto resize-y py-2 leading-5;
+  }
   select.field {
     @apply cursor-pointer appearance-none bg-no-repeat pr-9;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23a1a1aa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
@@ -81,10 +84,52 @@
   }
   /* Keeps lines short on a wide window. */
   .page {
-    @apply mx-auto flex w-full max-w-4xl flex-col gap-5 p-5;
+    @apply mx-auto flex w-full max-w-4xl flex-col gap-6 p-6;
+  }
+  /* Keeps the page in place when its scrollbar comes or goes. */
+  .scroll {
+    @apply min-h-0 flex-1 overflow-y-auto;
+    scrollbar-gutter: stable;
+  }
+  /* A bar outside the scrolling page, on the same two edges as the page. */
+  .bar {
+    @apply shrink-0 overflow-hidden;
+    scrollbar-gutter: stable;
   }
   .heading {
     @apply text-sm font-semibold;
+  }
+  .hint {
+    @apply text-xs text-soft;
+  }
+  /* The one line of every list and form: text on the left, its control in a column of fixed width
+     on the right. All boxes, switches and buttons of the app share these two edges. */
+  .row {
+    @apply grid items-center gap-x-6 gap-y-3 border-t border-line px-4 py-3.5;
+    grid-template-columns: minmax(0, 1fr) 21rem;
+  }
+  .row:first-child {
+    @apply border-t-0;
+  }
+  .row > .control {
+    @apply flex min-w-0 items-center justify-end gap-2;
+  }
+  /* Two buttons share the column, one takes half of it. So they are equal on every page. */
+  .row > .control > .btn:not(.btn-icon),
+  .row > .control > .tag-slot {
+    width: calc(50% - 0.25rem);
+  }
+  .tag-slot {
+    @apply flex h-9 items-center justify-end;
+  }
+  @media (max-width: 42rem) {
+    .row {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .row > .control > .btn:not(.btn-icon) {
+      flex: 1 1 0;
+      padding-inline: 0.5rem;
+    }
   }
   .switch {
     @apply relative h-6 w-10 shrink-0 cursor-pointer appearance-none rounded-full bg-zinc-700 transition-colors checked:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-45;
@@ -106,7 +151,7 @@
     @apply bg-zinc-700 text-ink;
   }
   input[type="range"] {
-    @apply h-9 w-full cursor-pointer accent-emerald-400;
+    @apply h-9 w-full min-w-0 cursor-pointer accent-emerald-400;
   }
 }
 

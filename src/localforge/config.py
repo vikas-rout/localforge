@@ -143,6 +143,15 @@ class Config(_Model):
 
         return [other for other in ROLES if engine_settings(other) == engine_settings(role)]
 
+    def title_for(self, role: Role) -> str | None:
+        """The model name in OpenCode. Both roles may run one model, so the role is added where names repeat."""
+        own = self.model_for(role).name
+        others = [self.model_for(other).display_name for other in ROLES if other != role]
+        if own and own not in others:
+            return own
+        name = self.model_for(role).display_name
+        return f"{name} ({role})" if name else None
+
     @property
     def download_dir(self) -> Path:
         if self.models_dir:

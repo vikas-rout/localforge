@@ -257,6 +257,37 @@ async fn sync_opencode(app: AppHandle, refresh: bool) -> Result<String, String> 
 }
 
 #[tauri::command]
+async fn engine_list(app: AppHandle) -> Result<Value, String> {
+    blocking(move || opencode::engines(&app.state::<SettingsStore>().get())).await
+}
+
+#[tauri::command]
+async fn install_engines(app: AppHandle, again: bool) -> Result<bool, String> {
+    blocking(move || {
+        let sender = app.clone();
+        let progress = move |step: Value| {
+            let _ = sender.emit("download", serde_json::json!({ "file": opencode::ENGINES, "step": step }));
+        };
+        // Windows cannot replace an engine that is running.
+        let running = again && daemon::is_ours(&app);
+        if running {
+            daemon::stop(&app)?;
+        }
+        let done = opencode::install_engines(&app.state::<SettingsStore>().get(), &app.state::<opencode::Downloads>(), again, progress);
+        if running {
+            daemon::start(&app)?;
+        }
+        done
+    })
+    .await
+}
+
+#[tauri::command]
+async fn install_opencode() -> Result<(), String> {
+    blocking(opencode::install_desktop).await
+}
+
+#[tauri::command]
 async fn model_overview(app: AppHandle) -> Result<Value, String> {
     blocking(move || opencode::models(&app.state::<SettingsStore>().get(), &["list"])).await
 }
@@ -320,6 +351,9 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let settings = config_io::load_settings(&path);
     app.manage(SettingsStore { path, value: Mutex::new(settings.clone()) });
     app.manage(Daemon::default());
+    if let Err(error) = config_io::adopt_config(&config_path(app), daemon::connected_program().as_deref()) {
+        eprintln!("{error}");
+    }
     app.manage(opencode::Downloads::default());
 
     let autostart = app.autolaunch().is_enabled().unwrap_or(false);
@@ -343,6 +377,13 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         daemon::poll_forever(&worker);
+    });
+    let worker = app.clone();
+    thread::spawn(move || {
+        // After an update OpenCode may still name the old program. Without a change this does nothing.
+        if let Err(error) = opencode::sync(&worker.state::<SettingsStore>().get(), true) {
+            eprintln!("{error}");
+        }
     });
     let worker = app.clone();
     thread::spawn(move || daemon::follow_engine_logs(&worker));
@@ -409,6 +450,9 @@ pub fn run() {
             app_info,
             reveal,
             sync_opencode,
+            engine_list,
+            install_engines,
+            install_opencode,
             model_overview,
             search_models,
             model_files,

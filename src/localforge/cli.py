@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from localforge import __version__
-from localforge.config import Config, ConfigError, find_config, load_config
+from localforge.config import Config, ConfigError, Role, find_config, load_config
 from localforge.paths import is_frozen, opencode_config_path, presets_dir, self_command, templates_dir, user_config_path
 
 # -- init-opencode ------------------------------------------------------------------------------
@@ -45,14 +45,14 @@ def render_opencode(command: list[str], cfg: Config) -> str:
     text = (templates_dir() / "opencode.jsonc.template").read_text(encoding="utf-8")
     planner, builder = cfg.model_for("planner"), cfg.model_for("builder")
 
-    def title(name: str | None, role: str) -> str:
-        return json.dumps(f"{name} ({role})" if name else f"LocalForge {role.capitalize()}", ensure_ascii=False)
+    def title(role: Role) -> str:
+        return json.dumps(cfg.title_for(role) or f"LocalForge {role.capitalize()}", ensure_ascii=False)
 
     values = {
         '["localforge", "mcp"]': json.dumps(command, ensure_ascii=False),
         "http://127.0.0.1:8080": cfg.router_url,
-        '"LocalForge Planner"': title(planner.display_name, "planner"),
-        '"LocalForge Builder"': title(builder.display_name, "builder"),
+        '"LocalForge Planner"': title("planner"),
+        '"LocalForge Builder"': title("builder"),
     }
     if planner.path:  # without a model, the template has the better values
         values['"context": 65536'] = f'"context": {planner.max_context}'
@@ -65,7 +65,7 @@ def render_opencode(command: list[str], cfg: Config) -> str:
 
 
 def refresh_opencode(existing: dict[str, Any], ours: dict[str, Any]) -> dict[str, Any] | None:
-    """Update only the model names and limits. None when OpenCode is not connected to LocalForge."""
+    """Update only the model names, limits and program. None when OpenCode is not connected to LocalForge."""
     provider = (existing.get("providers") or {}).get("localforge")
     if not isinstance(provider, dict):
         return None
@@ -77,6 +77,11 @@ def refresh_opencode(existing: dict[str, Any], ours: dict[str, Any]) -> dict[str
         if isinstance(agents.get(name), dict):
             agents[name] = {**agents[name], "request": ours["agents"][name]["request"]}
     merged = {**existing, "providers": {**existing["providers"], "localforge": provider}}
+    tools = ((existing.get("mcp") or {}).get("servers") or {}).get("localforge")
+    if isinstance(tools, dict):  # the program moves when the desktop app brings its own
+        servers = {**existing["mcp"]["servers"]}
+        servers["localforge"] = {**tools, "command": ours["mcp"]["servers"]["localforge"]["command"]}
+        merged["mcp"] = {**existing["mcp"], "servers": servers}
     return {**merged, "agents": agents} if agents else merged
 
 
@@ -93,6 +98,8 @@ def merge_opencode(existing: dict[str, Any], ours: dict[str, Any]) -> dict[str, 
 
 
 def cmd_init_opencode(args: argparse.Namespace) -> int:
+    from localforge import manage
+
     cfg = load_config(args.config)
     command = [str(Path(args.exe_path).expanduser().resolve()), "mcp"] if args.exe_path else self_command("mcp")
     text = render_opencode(command, cfg)
@@ -131,7 +138,23 @@ def cmd_init_opencode(args: argparse.Namespace) -> int:
         shutil.copymode(target, part)
     part.replace(target)
     print(f"wrote {target}")
+    print(manage.reload_opencode())
     return 0
+
+
+# -- setup, use, config -------------------------------------------------------------------------
+
+
+def _manage(name: str) -> Callable[[argparse.Namespace], int]:
+    def run(args: argparse.Namespace) -> int:
+        from localforge import manage
+
+        return getattr(manage, name)(args)
+
+    return run
+
+
+cmd_setup, cmd_use, cmd_config = _manage("cmd_setup"), _manage("cmd_use"), _manage("cmd_config")
 
 
 # -- models -------------------------------------------------------------------------------------
@@ -191,7 +214,7 @@ def _reachable(url: str) -> bool:
 
 
 def doctor_report(config_path: str | None) -> dict[str, Any]:
-    from localforge.engines import find_binary
+    from localforge.paths import find_binary
     from localforge.hardware import compute_budget, probe, recommend_preset
 
     source = find_config(config_path)
@@ -732,6 +755,21 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--dry-run", action="store_true", help="print the result without writing it")
     init.add_argument("--exe-path", help="LocalForge executable that OpenCode should start")
     init.add_argument("--refresh", action="store_true", help="only update model names and limits, if connected")
+    setup = add("setup", cmd_setup, "Set up everything: engines, a model and OpenCode")
+    setup.add_argument("--yes", action="store_true", help="download without asking")
+    setup.add_argument("--engines", action="store_true", help="only install the engines")
+    setup.add_argument("--reinstall", action="store_true", help="install the engines even if they were found")
+    setup.add_argument("--check", action="store_true", help="only show which engines are here")
+    setup.add_argument("--model", default="auto", help="a file name, none, or auto (default)")
+    setup.add_argument("--no-opencode", action="store_true", help="do not change the OpenCode settings")
+    setup.add_argument("--json", action="store_true", help="machine-readable; with --engines or --check")
+    use = add("use", cmd_use, "Choose the model that plans and builds")
+    use.add_argument("model", help="a downloaded model, by name or file")
+    use.add_argument("--role", choices=("both", "planner", "builder"), default="both")
+    config = add("config", cmd_config, "Show or change the settings")
+    config.add_argument("action", choices=("show", "get", "set", "unset", "path"), nargs="?", default="show")
+    config.add_argument("key", nargs="?", help="for example models.builder.name")
+    config.add_argument("value", nargs="?")
     models = add("models", cmd_models, "List, search and download models from Hugging Face")
     models.add_argument("action", choices=("list", "search", "files", "download"), nargs="?", default="list")
     models.add_argument("target", nargs="?", help="words to search for, or OWNER/NAME")

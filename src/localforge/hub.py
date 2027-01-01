@@ -241,12 +241,20 @@ def overview(cfg: Config, hw: HardwareProfile) -> dict[str, Any]:
             catalog.append({**entry, "name": model_name(entry["file"]), "fit": fit})
     # A model that fits beats a stronger one that must use slow memory.
     catalog.sort(key=lambda entry: entry["fit"] != "good")
+    # The catalog has the same model for several engines. Show its best file, once, and only while
+    # no version of it that fits is on this computer.
+    seen = {item["name"].lower() for item in installed if item["fit"] == "good"}
+    recommended = []
+    for entry in catalog:
+        if entry["name"].lower() not in seen:
+            seen.add(entry["name"].lower())
+            recommended.append(entry)
     return {
         "folder": folder.as_posix(),
         "free_disk": _free_disk(folder),
         "preset": recommend_preset(hw),
         "installed": installed,
-        "recommended": catalog[:4],
+        "recommended": recommended[:4],
     }
 
 
@@ -316,7 +324,7 @@ def download(
                 raise HubError(f"A different or damaged file with this name is already in the folder: {target}")
         else:
             url = f"{HUB}/{repo}/resolve/{info.get('sha') or 'main'}/{quote(name)}"
-            _fetch(url, target, sizes[name], checksums[name], lambda d, s, b=before: progress(
+            fetch(url, target, sizes[name], checksums[name], lambda d, s, b=before: progress(
                 {"state": s, "done": b + d, "total": total}), retries)  # fmt: skip
         finished += sizes[name]
     progress({"state": "done", "done": total, "total": total})
@@ -340,9 +348,10 @@ def _sha256(path: Path, report: Callable[[int], None]) -> str:
     return digest.hexdigest()
 
 
-def _fetch(
-    url: str, target: Path, size: int, checksum: str, report: Callable[[int, str], None], retries: int
+def fetch(
+    url: str, target: Path, size: int, checksum: str, report: Callable[[int, str], None], retries: int = 8
 ) -> None:
+    """Download one file. It resumes, and gets its name only after its checksum was right."""
     part = target.with_name(target.name + ".part")
     digest = hashlib.sha256()
     done = 0

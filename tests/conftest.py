@@ -15,6 +15,11 @@ from localforge.hardware import HardwareProfile, probe
 MIB = 1024 * 1024
 
 
+@pytest.fixture(autouse=True)
+def _no_real_opencode(monkeypatch):
+    monkeypatch.setattr("localforge.manage.reload_opencode", lambda: "OpenCode was not touched.")
+
+
 def nvidia(total: int, used: int, cap: float) -> dict[str, str]:
     return {"nvidia-smi": f"Test GPU, {total}, {used}, {total - used}, {cap}\n"}
 

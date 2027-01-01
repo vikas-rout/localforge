@@ -295,13 +295,18 @@ fn program_in_opencode(text: &str) -> Option<PathBuf> {
     })
 }
 
+/// The program that OpenCode was connected to, even if it is gone.
+pub fn connected_program() -> Option<PathBuf> {
+    program_in_opencode(&fs::read_to_string(config_io::opencode_config_path()).ok()?)
+}
+
 pub fn find_localforge(settings: &Settings) -> Result<PathBuf, String> {
     if !settings.localforge_path.is_empty() {
         let chosen = PathBuf::from(&settings.localforge_path);
         return if chosen.is_file() {
             Ok(chosen)
         } else {
-            Err(format!("The LocalForge program was not found at {}. Choose it again in Models, under Programs and folders.", chosen.display()))
+            Err(format!("The LocalForge program was not found at {}. Choose it again in Settings, under Engines.", chosen.display()))
         };
     }
     let file = exe_name("localforge");
@@ -317,7 +322,7 @@ pub fn find_localforge(settings: &Settings) -> Result<PathBuf, String> {
             let text = std::fs::read_to_string(config_io::opencode_config_path()).ok()?;
             program_in_opencode(&text).filter(|path| path.is_file())
         })
-        .ok_or_else(|| "The LocalForge program was not found. Choose it in Models, under Programs and folders.".to_string())
+        .ok_or_else(|| "The LocalForge program was not found. Install LocalForge Desktop again, or choose the program in Settings, under Engines.".to_string())
 }
 
 /// Folders that must come first in PATH so the engines start with their own libraries.
@@ -552,6 +557,11 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     let daemon = app.state::<Daemon>();
     let _operation = lock(&daemon.operation);
     start_locked(app, &daemon)
+}
+
+/// A server that this app started is on.
+pub fn is_ours(app: &AppHandle) -> bool {
+    lock(&app.state::<Daemon>().inner).child.is_some()
 }
 
 pub fn stop(app: &AppHandle) -> Result<(), String> {

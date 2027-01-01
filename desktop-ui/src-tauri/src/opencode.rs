@@ -43,8 +43,49 @@ fn run(settings: &Settings, name: &str, arguments: &[&str], limit: u64, cancel: 
 }
 
 /// `refresh` only updates names and limits, and does nothing when OpenCode is not connected.
+/// A running OpenCode reads its settings again. Gives the sentence that says so.
 pub fn sync(settings: &Settings, refresh: bool) -> Result<String, String> {
-    run(settings, "init-opencode", if refresh { &["--refresh"] } else { &[] }, 60, None)
+    let text = run(settings, "init-opencode", if refresh { &["--refresh"] } else { &[] }, 120, None)?;
+    Ok(text.lines().last().filter(|line| line.contains("OpenCode ")).unwrap_or_default().to_string())
+}
+
+// -- engines ----------------------------------------------------------------------------------------
+
+/// The key of the engine setup among the downloads.
+pub const ENGINES: &str = "engines";
+
+pub fn engines(settings: &Settings) -> Result<Value, String> {
+    let text = run(settings, "setup", &["--check", "--json"], 60, None)?;
+    serde_json::from_str(&text).map_err(|e| format!("The list of engines could not be read: {e}"))
+}
+
+/// Gives false when it was stopped.
+pub fn install_engines(settings: &Settings, downloads: &Downloads, again: bool, progress: impl Fn(Value) + Send + 'static) -> Result<bool, String> {
+    let mut arguments = vec!["--engines", "--yes", "--json"];
+    if again {
+        arguments.push("--reinstall");
+    }
+    match downloads.run(ENGINES, || localforge_command(settings, "setup", &arguments), progress)? {
+        None => Ok(false),
+        Some(done) if done.code == 0 => Ok(true),
+        Some(done) => Err(problem(&done)),
+    }
+}
+
+/// OpenCode Desktop from the Windows package manager, which checks the file itself.
+pub fn install_desktop() -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("Get OpenCode Desktop from opencode.ai/download, then press Check again.".into());
+    }
+    let program = crate::daemon::which("winget").ok_or("Get OpenCode Desktop from opencode.ai/download, then press Check again.")?;
+    let mut command = Command::new(program);
+    command.args(["install", "--id", "Anomaly.OpenCode.Desktop", "--exact", "--source", "winget", "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"]);
+    let done = run_captured(command, Duration::from_secs(900), None)?;
+    if done.code == 0 || find_desktop().is_some() {
+        Ok(())
+    } else {
+        Err("OpenCode could not be installed. Get it from opencode.ai/download.".into())
+    }
 }
 
 pub fn models(settings: &Settings, arguments: &[&str]) -> Result<Value, String> {
@@ -66,6 +107,21 @@ impl Downloads {
         }
     }
 
+    /// Runs one command that can be cancelled under `name`, and never twice at a time.
+    fn run(&self, name: &str, command: impl FnOnce() -> Result<Command, String>, progress: impl Fn(Value) + Send + 'static) -> Result<Option<Captured>, String> {
+        let flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut running = lock(&self.0);
+            if running.contains_key(name) {
+                return Err("This is already being downloaded.".into());
+            }
+            running.insert(name.to_string(), flag.clone());
+        }
+        let done = command().and_then(|command| run_lines(command, &flag, progress));
+        lock(&self.0).remove(name);
+        done
+    }
+
     pub fn cancel_all(&self) {
         lock(&self.0).values().for_each(|flag| flag.store(true, Ordering::SeqCst));
     }
@@ -83,18 +139,8 @@ pub fn download(
     if [repo, file].iter().any(|value| value.is_empty() || value.starts_with('-')) {
         return Err("This is not a model file.".into());
     }
-    let flag = Arc::new(AtomicBool::new(false));
-    {
-        let mut running = lock(&downloads.0);
-        if running.contains_key(file) {
-            return Err("This model is already being downloaded.".into());
-        }
-        running.insert(file.to_string(), flag.clone());
-    }
-    let command = localforge_command(settings, "models", &["download", repo, file, "--json"]);
-    let done = command.and_then(|command| run_lines(command, &flag, progress));
-    lock(&downloads.0).remove(file);
-    let Some(done) = done? else { return Ok(None) };
+    let command = || localforge_command(settings, "models", &["download", repo, file, "--json"]);
+    let Some(done) = downloads.run(file, command, progress)? else { return Ok(None) };
     if done.code != 0 {
         return Err(problem(&done));
     }

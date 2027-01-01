@@ -57,6 +57,12 @@ export interface ModelForm {
   temperature: number;
   /** Empty means the model's own default. */
   reasoningEffort: Effort;
+  /** Shown in OpenCode. Empty means a name made from the file name. */
+  name: string;
+  mmproj: string;
+  /** 0 means no limit. */
+  thinkingBudget: number;
+  extraArgs: string[];
 }
 
 export type Effort = "" | "low" | "medium" | "high" | "xhigh";
@@ -88,6 +94,7 @@ export interface HubFile {
   memory_gb: number;
   fit: Fit;
   about?: string;
+  settings?: ModelSettings;
 }
 
 export interface Overview {
@@ -106,7 +113,7 @@ export interface HubRepo {
 }
 
 export interface DownloadStep {
-  state: "checking" | "downloading" | "reconnecting" | "done" | "saved";
+  state: "checking" | "downloading" | "reconnecting" | "installing" | "done" | "saved";
   done?: number;
   total?: number;
 }
@@ -118,6 +125,22 @@ export interface ConfigForm {
   /** Empty means the folder of the current models. */
   modelsDir: string;
   models: Partial<Record<Role, ModelForm>>;
+  /** All other settings of the backend by their dotted name, such as "server.port". */
+  advanced: Record<string, unknown>;
+}
+
+/** A program that runs models. */
+export interface EngineInfo {
+  id: string;
+  title: string;
+  job: string;
+  path: string | null;
+  /** LocalForge installed it, so it can also replace it. */
+  managed: boolean;
+  version: string | null;
+  size: number;
+  can_install: boolean;
+  note: string | null;
 }
 
 export interface ConfigView {
@@ -221,6 +244,10 @@ export const api = {
   reveal: (target: "config" | "opencode") => call<void>("reveal", { target }),
   /** With refresh, only the model names and limits change, and only if OpenCode is already connected. */
   syncOpencode: (refresh = false) => call<string>("sync_opencode", { refresh }),
+  engineList: () => call<EngineInfo[]>("engine_list"),
+  /** Gives false when it was stopped. */
+  installEngines: (again: boolean) => call<boolean>("install_engines", { again }),
+  installOpencode: () => call<void>("install_opencode"),
   modelOverview: () => call<Overview>("model_overview"),
   searchModels: (query: string) => call<HubRepo[]>("search_models", { query }),
   modelFiles: (repo: string) => call<HubFile[]>("model_files", { repo }),
@@ -267,7 +294,7 @@ export const errorText = (error: unknown): string => (error instanceof Error ? e
 export const gigabytes = (mib: number): string => `${(mib / 1024).toFixed(1)} GB`;
 
 /** 14878690804 bytes is shown as 14.9 GB, as Hugging Face does. */
-export const diskSize = (bytes: number): string => `${(bytes / 1e9).toFixed(1)} GB`;
+export const diskSize = (bytes: number): string => (bytes < 1e9 ? `${Math.round(bytes / 1e6)}\u00a0MB` : `${(bytes / 1e9).toFixed(1)}\u00a0GB`);
 
 const forwardSlashes = (path: string) => path.replace(/^([A-Za-z]:)?\\.*/, (found) => found.replaceAll("\\", "/"));
 
@@ -300,7 +327,28 @@ export function modelForm(path: string, known: ModelSettings | null, installed: 
     isMoe: known?.is_moe ?? /\d+B-A[\d.]+B/i.test(path),
     temperature: known?.temperature ?? 0.6,
     reasoningEffort: known?.reasoning_effort ?? "",
+    name: "",
+    mmproj: "",
+    thinkingBudget: 0,
+    extraArgs: [],
   };
+}
+
+const ROLE_NAMES: Record<Role, string> = { planner: "planner", builder: "builder" };
+
+/** The name of a role's model in OpenCode, the same as the server makes. */
+export function titleFor(models: ConfigForm["models"], role: Role): string {
+  const display = (one: Role) => models[one]?.name.trim() || modelName(models[one]?.path || models[one]?.fallbackPath || "");
+  const own = models[role]?.name.trim();
+  const other = display(role === "planner" ? "builder" : "planner");
+  if (own && own !== other) return own;
+  return display(role) ? `${display(role)} (${ROLE_NAMES[role]})` : "";
+}
+
+/** True when only the names differ, so the server can go on without loading the model again. */
+export function onlyNamesDiffer(a: ConfigForm, b: ConfigForm): boolean {
+  const plain = (form: ConfigForm) => JSON.stringify({ ...form, models: Object.entries(form.models).map(([role, model]) => [role, { ...model, name: "" }]) });
+  return plain(a) === plain(b);
 }
 
 // -- sample data for `npm run dev` without Tauri ------------------------------------------------------
@@ -343,11 +391,31 @@ const sample = {
         scene === "new"
           ? {}
           : {
-              planner: { engine: "llama-server", path: "~/models/Devstral-Small-2-24B-Instruct-2512-Q3_K_XL.gguf", fallbackPath: "", maxContext: 32768, isMoe: false, temperature: 0.3, reasoningEffort: "" },
-              builder: { engine: "basalt", path: "~/models/Qwen4-35B-A3B-NVFP4.basalt", fallbackPath: "", maxContext: 131072, isMoe: true, temperature: 0.6, reasoningEffort: "" },
+              planner: { engine: "llama-server", path: "~/models/Devstral-Small-2-24B-Instruct-2512-Q3_K_XL.gguf", fallbackPath: "", maxContext: 32768, isMoe: false, temperature: 0.3, reasoningEffort: "", name: "", mmproj: "", thinkingBudget: 0, extraArgs: [] },
+              builder: { engine: "basalt", path: "~/models/Qwen4-35B-A3B-NVFP4.basalt", fallbackPath: "", maxContext: 131072, isMoe: true, temperature: 0.6, reasoningEffort: "", name: "", mmproj: "", thinkingBudget: 0, extraArgs: [] },
             },
+      advanced: {
+        "server.host": "127.0.0.1",
+        "server.port": 8080,
+        "basalt.port": 8081,
+        "llama_server.port": 8082,
+        "llama_server.extra_args": [],
+        "hardware.vram_total_mib": null,
+        "studio.comfyui_url": "http://127.0.0.1:8188",
+        "studio.image_workflow": null,
+        "studio.video_workflow": null,
+        "studio.timeout_sec": 1800,
+        "studio.poll_interval_sec": 1,
+        "studio.variables": {},
+        startup_timeout_sec: 600,
+        loop_threshold: 2,
+      },
     },
   } as ConfigView,
+  engines: [
+    { id: "llama-server", title: "llama.cpp", job: "Runs .gguf models on every computer", path: scene === "new" ? null : "/usr/local/bin/llama-server", managed: false, version: "b13865", size: 658e6, can_install: true, note: null },
+    { id: "basalt", title: "Basalt", job: "Runs .basalt models, the fastest on this card", path: scene === "new" ? null : "~/.localforge/engines/basalt-v0.12.0/bin/basalt", managed: true, version: "v0.12.0", size: 525e6, can_install: true, note: null },
+  ] as EngineInfo[],
   settings: {
     localforgePath: "",
     configPath: "",
@@ -370,7 +438,7 @@ const sample = {
     recommended: [
       { repo: "florian862-art/Muse-Glimmer-1.5-30B-STQ-Basalt", file: "Muse-Glimmer-1.5-30B-STQ-3.00bpw-Attn3.50.basalt", name: "Muse Glimmer 1.5 30B", size: 14.9e9, memory_gb: 13.5, fit: "good", about: "Strongest coding agent for a 16 GB card. Fits completely on the card." },
       { repo: "ornith-ai/Ornith-1.5-9B-GGUF", file: "Ornith-1.5-9B-Q4_K_M.gguf", name: "Ornith 1.5 9B", size: 5.8e9, memory_gb: 7.5, fit: "good", about: "Small coding agent for a Mac mini with 16 GB or a card with 8 to 12 GB." },
-      { repo: "unsloth/Muse-Glimmer-1.5-30B-GGUF", file: "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf", name: "Muse Glimmer 1.5 30B", size: 15.7e9, memory_gb: 17, fit: "slow", about: "Strongest coding agent for 24 GB cards and Macs with 32 GB or more." },
+      { repo: "unsloth/Muse-Glimmer-1.5-30B-GGUF", file: "Qwen4-35B-A3B-STQ-3.000bpw-16GB.basalt", name: "Qwen4 35B A3B", size: 28.5e9, memory_gb: 17, fit: "slow", about: "Strongest coding agent for 24 GB cards and Macs with 32 GB or more." },
     ],
   } as Overview,
   stopped: new Set<string>(),
@@ -444,7 +512,7 @@ async function mock(command: string, args: Record<string, unknown> = {}): Promis
       return send("autostart", sample.autostart);
     case "app_info":
       return {
-        version: "0.3.0",
+        version: "0.4.0",
         localforgePath: "/usr/local/bin/localforge",
         opencodeApp: "/Applications/OpenCode.app",
         configPath: sample.config.path,
@@ -453,6 +521,19 @@ async function mock(command: string, args: Record<string, unknown> = {}): Promis
         opencodeConfigExists: sample.connected,
         opencodeConnected: sample.connected,
       } satisfies AppInfo;
+    case "engine_list":
+      return structuredClone(sample.engines);
+    case "install_engines":
+      sample.stopped.delete("engines");
+      for (let i = 0; i <= 30; i++) {
+        send("download", { file: "engines", step: { state: "downloading", done: (i / 30) * 757e6, total: 757e6 } });
+        await wait(150);
+        if (sample.stopped.has("engines")) return false;
+      }
+      send("download", { file: "engines", step: { state: "installing", done: 757e6, total: 757e6 } });
+      await wait(1200);
+      for (const engine of sample.engines) Object.assign(engine, { path: `~/.localforge/engines/${engine.id}`, managed: true });
+      return true;
     case "model_overview":
       return structuredClone(sample.overview);
     case "search_models":
@@ -480,6 +561,7 @@ async function mock(command: string, args: Record<string, unknown> = {}): Promis
         if (sample.stopped.has(file)) return null;
       }
       const path = `~/models/${file}`;
+      sample.overview.recommended = sample.overview.recommended.filter((item) => item.file !== file);
       sample.overview.installed.push({ path, file, name: modelName(file), size: 14.9e9, fit: "good", settings: null });
       return path;
     }
@@ -488,7 +570,7 @@ async function mock(command: string, args: Record<string, unknown> = {}): Promis
       return;
     case "sync_opencode":
       if (!args["refresh"]) sample.connected = true;
-      return "wrote ~/.config/opencode/opencode.jsonc";
+      return "OpenCode has loaded the new settings.";
     case "cancel_bench":
       sample.cancelled = true;
       return;

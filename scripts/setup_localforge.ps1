@@ -1,8 +1,9 @@
-# Sets up LocalForge on Windows: detects the GPU tier, writes a config from the matching preset,
-# checks the runtimes and connects OpenCode. Existing files are kept or backed up.
+# Sets up LocalForge on Windows without the desktop app: installs the engines that suit this computer,
+# offers a model, writes the config and connects OpenCode. Existing files are kept or backed up.
 param(
     [string]$ExePath,      # localforge.exe; found automatically when it is next to this script
-    [string]$Preset,       # for example 12gb-universal; default: detected
+    [string]$Model = 'auto',  # a file name, or none
+    [switch]$Yes,          # download without asking
     [switch]$SkipOpenCode
 )
 $ErrorActionPreference = 'Stop'
@@ -25,24 +26,9 @@ if (-not $ExePath -or -not (Test-Path $ExePath)) {
 }
 $ExePath = (Resolve-Path $ExePath).Path
 
-$configHome = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $HOME '.config' }
-$config = Join-Path $configHome 'localforge\localforge.yaml'
-$arguments = @('doctor', '--write-config', $config)
-if ($Preset) { $arguments += @('--preset', $Preset) }
+$arguments = @('setup', '--model', $Model)
+if ($Yes) { $arguments += '--yes' }
+if ($SkipOpenCode) { $arguments += '--no-opencode' }
 & $ExePath @arguments
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-& $ExePath doctor --config $config
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$report = (& $ExePath doctor --json --config $config | Out-String) | ConvertFrom-Json
-if (-not $report.llama_server) {
-    Write-Host 'llama-server is missing. Install llama.cpp and add it to PATH, or set llama_server.binary.' -ForegroundColor Yellow
-}
-
-if (-not $SkipOpenCode) {
-    & $ExePath init-opencode --config $config
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-}
-Write-Host ''
-Write-Host "Next: set the model paths in $config"
-Write-Host "Then: & '$ExePath' serve"
+Write-Host "Start it with: & '$ExePath' serve"

@@ -8,7 +8,6 @@ import logging
 import os
 import re
 import secrets
-import shutil
 import socket
 import subprocess
 import time
@@ -23,7 +22,7 @@ import psutil
 
 from .config import Config, ModelConfig, Role
 from .hardware import Budget, HardwareProfile, compute_budget, probe
-from .paths import child_env, state_dir
+from .paths import child_env, find_binary, state_dir
 
 log = logging.getLogger("localforge.engines")
 
@@ -123,12 +122,6 @@ class EngineProcess:
 
     def log_tail(self) -> str:
         return "\n".join(self.log_text().splitlines()[-12:])
-
-
-def find_binary(name: str) -> str | None:
-    if os.path.isfile(name):
-        return str(Path(name).resolve())
-    return shutil.which(name)
 
 
 def slow_start_warning(name: str, log_text: str) -> str | None:
