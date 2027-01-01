@@ -281,6 +281,9 @@ def download(
     sizes = {name: remote[name].get("size") or 0 for name in names}
     total = sum(sizes.values())
     targets = {name: folder / Path(name).name for name in names}
+    checksums = {name: (remote[name].get("lfs") or {}).get("sha256") or "" for name in names}
+    if not all(checksums.values()):
+        raise HubError(f"{repo} gives no checksum for {file}, so the file cannot be verified.")
 
     def have(name: str) -> int:
         target = targets[name]
@@ -305,19 +308,40 @@ def download(
     finished = 0
     for name in names:
         target = targets[name]
-        if not target.is_file():
-            before = finished
+        before = finished
+        if target.is_file():
+            # The same name and size can still be another publisher's file, or a damaged one.
+            found = _sha256(target, lambda d, b=before: progress({"state": "checking", "done": b + d, "total": total}))
+            if found != checksums[name]:
+                raise HubError(f"A different or damaged file with this name is already in the folder: {target}")
+        else:
             url = f"{HUB}/{repo}/resolve/{info.get('sha') or 'main'}/{quote(name)}"
-            checksum = (remote[name].get("lfs") or {}).get("sha256")
-            _fetch(url, target, sizes[name], checksum, lambda d, s, b=before: progress(
+            _fetch(url, target, sizes[name], checksums[name], lambda d, s, b=before: progress(
                 {"state": s, "done": b + d, "total": total}), retries)  # fmt: skip
         finished += sizes[name]
     progress({"state": "done", "done": total, "total": total})
     return targets[names[0]]
 
 
+def _sha256(path: Path, report: Callable[[int], None]) -> str:
+    digest = hashlib.sha256()
+    done = 0
+    last = 0.0
+    try:
+        with path.open("rb") as source:
+            while block := source.read(8 * MIB):
+                digest.update(block)
+                done += len(block)
+                if time.monotonic() - last >= 0.5:
+                    last = time.monotonic()
+                    report(done)
+    except OSError as exc:
+        raise HubError(f"The file could not be read: {exc.strerror or exc}") from exc
+    return digest.hexdigest()
+
+
 def _fetch(
-    url: str, target: Path, size: int, checksum: str | None, report: Callable[[int, str], None], retries: int
+    url: str, target: Path, size: int, checksum: str, report: Callable[[int, str], None], retries: int
 ) -> None:
     part = target.with_name(target.name + ".part")
     digest = hashlib.sha256()
@@ -359,7 +383,7 @@ def _fetch(
                     time.sleep(min(2**failures, 30))
     except OSError as exc:
         raise HubError(f"The file could not be saved: {exc.strerror or exc}") from exc
-    if done != size or (checksum and digest.hexdigest() != checksum):
+    if done != size or digest.hexdigest() != checksum:
         part.unlink(missing_ok=True)
         raise HubError("The downloaded file was damaged and has been removed. Download it again.")
     part.replace(target)

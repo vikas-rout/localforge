@@ -278,7 +278,7 @@ export default function GetModelsView({ overview, refresh, builderPath, plannerP
           file={file}
           title={title(file)}
           job={jobs[file.file]}
-          installed={overview?.installed.find((model) => model.file === base)}
+          installed={overview?.installed.find((model) => model.file === base && model.size === file.size)}
           onStart={() => void start(file)}
           onUse={onUse}
           active={active}

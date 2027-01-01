@@ -218,6 +218,26 @@ def test_split_models_damage_and_errors(fake_hub, tmp_path, monkeypatch):
         hub.download("a/b", "Tiny-1B-Q4_K_M.gguf", tmp_path, lambda _: None)
 
 
+def test_a_file_that_is_already_there_is_verified(fake_hub, tmp_path):
+    name = "Tiny-1B-Q4_K_M.gguf"
+    path = hub.download("a/b", name, tmp_path, lambda _: None)
+    requests = len(fake_hub["ranges"])
+    assert hub.download("a/b", name, tmp_path, lambda _: None) == path
+    assert len(fake_hub["ranges"]) == requests, "a good file is not fetched again"
+
+    other = b"z" * path.stat().st_size
+    path.write_bytes(other)
+    with pytest.raises(hub.HubError, match="different or damaged"):
+        hub.download("a/b", name, tmp_path, lambda _: None)
+    assert path.read_bytes() == other, "the user's file is never touched"
+    path.unlink()
+    entry = {"rfilename": name, "size": 3_000_000}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(hub, "_get", lambda *_, **__: {"siblings": [entry]})
+        with pytest.raises(hub.HubError, match="no checksum"):
+            hub.download("a/b", name, tmp_path, lambda _: None)
+
+
 def test_file_list_and_fit(fake_hub):
     listed = hub.files("https://huggingface.co/a/b/tree/main", CARD)
     assert [f["file"] for f in listed] == ["S-00001-of-00002.gguf", "Tiny-1B-Q4_K_M.gguf"]

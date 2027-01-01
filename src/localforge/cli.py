@@ -123,7 +123,12 @@ def cmd_init_opencode(args: argparse.Namespace) -> int:
         shutil.copy2(target, backup)
         print(f"backup: {backup}")
     part = target.with_name(target.name + ".part")
-    part.write_text(text, encoding="utf-8")
+    part.unlink(missing_ok=True)
+    # The config can hold API keys, so nobody else may read it, not even while it is written.
+    with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as sink:
+        sink.write(text)
+    if existing is not None:
+        shutil.copymode(target, part)
     part.replace(target)
     print(f"wrote {target}")
     return 0

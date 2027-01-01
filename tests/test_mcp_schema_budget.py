@@ -1,6 +1,7 @@
 """Anti-bloat guarantee, the MCP protocol itself, and the OpenCode config."""
 
 import json
+import os
 import sys
 
 import pytest
@@ -93,6 +94,16 @@ def test_opencode_config_content(isolated_home):
     rules = [(r["action"], r["resource"], r["effect"]) for r in config["agents"]["plan"]["permissions"]]
     assert rules[:2] == [("edit", "*", "deny"), ("edit", "BLUEPRINT.md", "allow")]
     assert ("localforge_hashline_edit", "*", "deny") in rules
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such file modes")
+def test_opencode_config_stays_private(isolated_home):
+    target = opencode_file(isolated_home)
+    assert cli.main(["init-opencode"]) == 0
+    assert target.stat().st_mode & 0o777 == 0o600
+    target.chmod(0o640)
+    assert cli.main(["init-opencode"]) == 0
+    assert target.stat().st_mode & 0o777 == 0o640
 
 
 def test_existing_config_is_backed_up_and_merged(isolated_home):
