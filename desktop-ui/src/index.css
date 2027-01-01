@@ -67,6 +67,22 @@
   .label {
     @apply text-xs font-medium text-soft;
   }
+  .tag {
+    @apply inline-flex h-5 shrink-0 items-center rounded-full border px-2 text-xs font-medium whitespace-nowrap;
+  }
+  .tag-good {
+    @apply border-emerald-400/40 text-emerald-300;
+  }
+  .tag-warn {
+    @apply border-amber-400/40 text-amber-300;
+  }
+  .tag-bad {
+    @apply border-rose-400/40 text-rose-300;
+  }
+  /* Keeps lines short on a wide window. */
+  .page {
+    @apply mx-auto flex w-full max-w-4xl flex-col gap-5 p-5;
+  }
   .heading {
     @apply text-sm font-semibold;
   }

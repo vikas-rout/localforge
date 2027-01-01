@@ -41,7 +41,10 @@ export default function LogsView({ logs, active, attempt, onClear }: Props) {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-base font-semibold">Live Logs</h1>
+        <div>
+          <h1 className="text-base font-semibold">Logs</h1>
+          <p className="mt-1 text-soft">What LocalForge is doing. You only need this when something fails.</p>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <label className="mr-2 flex cursor-pointer items-center gap-2 text-xs font-medium text-soft">
             <input type="checkbox" role="switch" className="switch" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
@@ -54,7 +57,7 @@ export default function LogsView({ logs, active, attempt, onClear }: Props) {
             onClick={() => void attempt(() => copyText(shown.map((l) => `[${l.source}] ${l.text}`).join("\n")), `Copied ${shown.length} ${shown.length === 1 ? "line" : "lines"}.`)}
           >
             <Copy />
-            Copy Logs
+            Copy
           </button>
           <button type="button" className="btn" disabled={!logs.length} onClick={() => void attempt(api.clearLogs).then((worked) => worked && onClear())}>
             <Trash2 />
@@ -86,7 +89,7 @@ export default function LogsView({ logs, active, attempt, onClear }: Props) {
             </div>
           ))
         ) : (
-          <p className="font-sans text-sm text-soft">{logs.length ? "No line matches the filter." : "No log lines yet. They appear here when the server runs."}</p>
+          <p className="font-sans text-sm text-soft">{logs.length ? "No line matches the filter." : "No log lines yet. They appear here when LocalForge is on."}</p>
         )}
       </div>
     </div>

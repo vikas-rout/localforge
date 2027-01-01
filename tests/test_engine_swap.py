@@ -43,7 +43,7 @@ def test_basalt_config_on_blackwell(cfg, blackwell):
                     "max-context": 131072, "vision": "dynamic",
                 }
             ],
-            "engine": {"resident-experts": True, "vram-reserve-mib": 1792},
+            "engine": {"resident-experts": True, "vram-reserve-mib": 1024},
             "server": {"host": "127.0.0.1", "port": cfg.basalt.port},
         }  # fmt: skip
 
@@ -259,3 +259,40 @@ def test_free_ports_differ_from_used_ones():
 def test_paths_with_spaces(tmp_path, blackwell):
     cfg = fake_setup(tmp_path / "my models")
     assert cfg.models.planner.path in build_plan(cfg, "planner", blackwell).argv
+
+
+def muse(cfg, tmp_path):
+    pack = tmp_path / "Muse-Glimmer-1.5-30B-STQ-3.00bpw-Attn3.50.basalt"
+    pack.write_bytes(b"x")
+    cfg.models.builder.path = str(pack)
+    cfg.models.builder.is_moe = False
+    cfg.models.builder.fallback_path = None
+
+
+def test_a_model_that_must_fit_whole_keeps_its_full_context(cfg, blackwell, tmp_path):
+    muse(cfg, tmp_path)
+    plan = build_plan(cfg, "builder", blackwell)
+    with open(plan.argv[3], encoding="utf-8") as source:
+        config = json.load(source)
+    entry = config["models"][0]
+    assert (entry["max-context"], entry["kv-resident"], plan.budget.max_context) == (131072, "auto", 131072)
+    assert config["engine"]["vram-reserve-mib"] == 512 and "spec" not in entry
+
+
+async def test_full_graphics_memory_drops_the_drafter_and_says_so(cfg, launcher, blackwell, tmp_path):
+    muse(cfg, tmp_path)
+    started = []
+
+    def launch(plan):
+        with open(plan.argv[3], encoding="utf-8") as source:
+            started.append(json.load(source)["models"][0].get("spec"))
+        if len(started) == 1:
+            raise OSError("--max-context 65536 needs 2472 MiB, 1959 MiB available after weights")
+        return launcher(plan)
+
+    supervisor = EngineSupervisor(cfg, launcher=launch, prober=lambda: blackwell, poll_interval=0.01)
+    plan = await supervisor.checkout("builder")
+    supervisor.checkin()
+    await supervisor.aclose()
+    assert started == [None, 0]
+    assert "runs slower" in plan.warnings[-1]

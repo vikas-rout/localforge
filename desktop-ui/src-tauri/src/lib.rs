@@ -5,6 +5,7 @@ mod daemon;
 mod opencode;
 mod tray;
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -104,6 +105,8 @@ struct AppInfo {
     config_exists: bool,
     opencode_config_path: String,
     opencode_config_exists: bool,
+    /// OpenCode has the LocalForge models.
+    opencode_connected: bool,
 }
 
 fn config_path(app: &AppHandle) -> PathBuf {
@@ -209,6 +212,7 @@ async fn app_info(app: AppHandle) -> Result<AppInfo, String> {
             config_exists: config.is_file(),
             opencode_config_path: shown(&opencode_config),
             opencode_config_exists: opencode_config.is_file(),
+            opencode_connected: fs::read_to_string(&opencode_config).is_ok_and(|text| text.contains("\"localforge\"")),
         })
     })
     .await
@@ -248,8 +252,40 @@ fn reveal_file(path: &Path) -> std::io::Result<()> {
 }
 
 #[tauri::command]
-async fn sync_opencode(app: AppHandle) -> Result<String, String> {
-    blocking(move || opencode::sync(&app.state::<SettingsStore>().get())).await
+async fn sync_opencode(app: AppHandle, refresh: bool) -> Result<String, String> {
+    blocking(move || opencode::sync(&app.state::<SettingsStore>().get(), refresh)).await
+}
+
+#[tauri::command]
+async fn model_overview(app: AppHandle) -> Result<Value, String> {
+    blocking(move || opencode::models(&app.state::<SettingsStore>().get(), &["list"])).await
+}
+
+#[tauri::command]
+async fn search_models(app: AppHandle, query: String) -> Result<Value, String> {
+    blocking(move || opencode::models(&app.state::<SettingsStore>().get(), &["search", query.trim().trim_start_matches('-')])).await
+}
+
+#[tauri::command]
+async fn model_files(app: AppHandle, repo: String) -> Result<Value, String> {
+    blocking(move || opencode::models(&app.state::<SettingsStore>().get(), &["files", repo.trim().trim_start_matches('-')])).await
+}
+
+#[tauri::command]
+async fn download_model(app: AppHandle, repo: String, file: String) -> Result<Option<String>, String> {
+    blocking(move || {
+        let (sender, name) = (app.clone(), file.clone());
+        let progress = move |step: Value| {
+            let _ = sender.emit("download", serde_json::json!({ "file": name, "step": step }));
+        };
+        opencode::download(&app.state::<SettingsStore>().get(), &app.state::<opencode::Downloads>(), &repo, &file, progress)
+    })
+    .await
+}
+
+#[tauri::command]
+fn cancel_download(app: AppHandle, file: String) {
+    app.state::<opencode::Downloads>().cancel(&file);
 }
 
 #[tauri::command]
@@ -284,6 +320,7 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let settings = config_io::load_settings(&path);
     app.manage(SettingsStore { path, value: Mutex::new(settings.clone()) });
     app.manage(Daemon::default());
+    app.manage(opencode::Downloads::default());
 
     let autostart = app.autolaunch().is_enabled().unwrap_or(false);
     let has_tray = match tray::create(app, autostart) {
@@ -372,6 +409,11 @@ pub fn run() {
             app_info,
             reveal,
             sync_opencode,
+            model_overview,
+            search_models,
+            model_files,
+            download_model,
+            cancel_download,
             run_doctor,
             run_bench,
             cancel_bench,
@@ -380,7 +422,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("the app could not start")
         .run(|app, event| match event {
-            RunEvent::Exit => daemon::kill_now(app),
+            RunEvent::Exit => {
+                app.state::<opencode::Downloads>().cancel_all();
+                daemon::kill_now(app)
+            }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => show_window(app),
             _ => {}

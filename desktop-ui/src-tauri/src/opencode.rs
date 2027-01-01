@@ -1,15 +1,17 @@
 //! One-off `localforge` commands, and finding and opening OpenCode Desktop.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::config_io::Settings;
-use crate::daemon::{localforge_command, run_captured, Captured};
+use crate::daemon::{localforge_command, lock, run_captured, run_lines, Captured};
 
 static BENCH_BUSY: AtomicBool = AtomicBool::new(false);
 static BENCH_CANCEL: AtomicBool = AtomicBool::new(false);
@@ -40,8 +42,65 @@ fn run(settings: &Settings, name: &str, arguments: &[&str], limit: u64, cancel: 
     if done.code == 0 { Ok(done.stdout) } else { Err(problem(&done)) }
 }
 
-pub fn sync(settings: &Settings) -> Result<String, String> {
-    run(settings, "init-opencode", &[], 60, None)
+/// `refresh` only updates names and limits, and does nothing when OpenCode is not connected.
+pub fn sync(settings: &Settings, refresh: bool) -> Result<String, String> {
+    run(settings, "init-opencode", if refresh { &["--refresh"] } else { &[] }, 60, None)
+}
+
+pub fn models(settings: &Settings, arguments: &[&str]) -> Result<Value, String> {
+    let arguments: Vec<&str> = arguments.iter().copied().chain(["--json"]).collect();
+    let text = run(settings, "models", &arguments, 120, None)?;
+    serde_json::from_str(&text).map_err(|e| format!("The model list could not be read: {e}"))
+}
+
+// -- downloads ------------------------------------------------------------------------------------
+
+/// One entry for each running download. Setting the flag stops it; what is saved stays for a resume.
+#[derive(Default)]
+pub struct Downloads(Mutex<HashMap<String, Arc<AtomicBool>>>);
+
+impl Downloads {
+    pub fn cancel(&self, file: &str) {
+        if let Some(flag) = lock(&self.0).get(file) {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub fn cancel_all(&self) {
+        lock(&self.0).values().for_each(|flag| flag.store(true, Ordering::SeqCst));
+    }
+}
+
+/// Runs to the end of the download. Gives the path of the model, or nothing when it was stopped.
+pub fn download(
+    settings: &Settings,
+    downloads: &Downloads,
+    repo: &str,
+    file: &str,
+    progress: impl Fn(Value) + Send + 'static,
+) -> Result<Option<String>, String> {
+    // Values that start with a dash would be read as options.
+    if [repo, file].iter().any(|value| value.is_empty() || value.starts_with('-')) {
+        return Err("This is not a model file.".into());
+    }
+    let flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut running = lock(&downloads.0);
+        if running.contains_key(file) {
+            return Err("This model is already being downloaded.".into());
+        }
+        running.insert(file.to_string(), flag.clone());
+    }
+    let command = localforge_command(settings, "models", &["download", repo, file, "--json"]);
+    let done = command.and_then(|command| run_lines(command, &flag, progress));
+    lock(&downloads.0).remove(file);
+    let Some(done) = done? else { return Ok(None) };
+    if done.code != 0 {
+        return Err(problem(&done));
+    }
+    let last = done.stdout.lines().last().and_then(|line| serde_json::from_str::<Value>(line).ok());
+    let path = last.and_then(|v| Some(v.get("path")?.as_str()?.to_string()));
+    path.map(Some).ok_or_else(|| "The download ended without a file.".to_string())
 }
 
 pub fn doctor(settings: &Settings) -> Result<Value, String> {

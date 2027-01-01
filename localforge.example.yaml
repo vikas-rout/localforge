@@ -29,7 +29,11 @@ models:
     max_context: 131072
     is_moe: false        # true keeps mixture-of-experts weights in RAM
     temperature: 0.6
+    # reasoning_effort: medium           # low | medium | high | xhigh; more thinking is slower
+    # thinking_budget: 4096              # most tokens to think before each answer
     extra_args: []
+
+# models_dir: ~/models                   # where new models are saved; default: beside your current ones
 
 hardware:
   min_reserve_mib: 1024

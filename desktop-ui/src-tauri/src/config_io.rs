@@ -13,16 +13,19 @@ use serde_yaml_ng::{Mapping, Value};
 /// The backend refuses any other name under `models`.
 pub const ROLES: [&str; 2] = ["planner", "builder"];
 const ENGINES: [&str; 3] = ["auto", "basalt", "llama-server"];
+const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 const DEFAULT_RESERVE_MIB: u32 = 1024;
 const KEPT_BACKUPS: usize = 5;
 
 /// Built from the repository's `presets/` folder, so installed apps have them too.
-const PRESETS: [(&str, &str); 6] = [
+const PRESETS: [(&str, &str); 8] = [
     ("8gb-universal", include_str!("../../../presets/8gb-universal.yaml")),
     ("12gb-universal", include_str!("../../../presets/12gb-universal.yaml")),
     ("16gb-universal", include_str!("../../../presets/16gb-universal.yaml")),
     ("16gb-blackwell", include_str!("../../../presets/16gb-blackwell.yaml")),
     ("24gb-universal", include_str!("../../../presets/24gb-universal.yaml")),
+    ("macbook-neo", include_str!("../../../presets/macbook-neo.yaml")),
+    ("mac-mini", include_str!("../../../presets/mac-mini.yaml")),
     ("apple-silicon", include_str!("../../../presets/apple-silicon.yaml")),
 ];
 
@@ -130,6 +133,9 @@ pub struct ModelForm {
     pub max_context: u32,
     pub is_moe: bool,
     pub temperature: f64,
+    /// Empty means the model's own default.
+    #[serde(default)]
+    pub reasoning_effort: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -138,6 +144,9 @@ pub struct ConfigForm {
     pub basalt_binary: String,
     pub llama_binary: String,
     pub min_reserve_mib: u32,
+    /// Empty means "the folder of the current models".
+    #[serde(default)]
+    pub models_dir: String,
     pub models: BTreeMap<String, ModelForm>,
 }
 
@@ -187,6 +196,7 @@ pub fn form_from_root(root: &Value) -> ConfigForm {
                 max_context: number_at(some, "max_context").unwrap_or(if planner { 65536 } else { 131072 }),
                 is_moe: model.get("is_moe").and_then(Value::as_bool).unwrap_or(false),
                 temperature: model.get("temperature").and_then(Value::as_f64).unwrap_or(0.6),
+                reasoning_effort: text_at(some, "reasoning_effort").unwrap_or_default(),
             },
         );
     }
@@ -194,6 +204,7 @@ pub fn form_from_root(root: &Value) -> ConfigForm {
         basalt_binary: text_at(root.get("basalt"), "binary").unwrap_or_else(|| "basalt".into()),
         llama_binary: text_at(root.get("llama_server"), "binary").unwrap_or_else(|| "llama-server".into()),
         min_reserve_mib: number_at(root.get("hardware"), "min_reserve_mib").unwrap_or(DEFAULT_RESERVE_MIB),
+        models_dir: text_at(Some(root), "models_dir").unwrap_or_default(),
         models,
     }
 }
@@ -212,6 +223,9 @@ fn validate(form: &ConfigForm) -> Result<(), String> {
         }
         if model.max_context < 1024 {
             return Err(format!("{role}: the context must be at least 1024."));
+        }
+        if !model.reasoning_effort.is_empty() && !EFFORTS.contains(&model.reasoning_effort.as_str()) {
+            return Err(format!("{role}: unknown thinking level \"{}\".", model.reasoning_effort));
         }
         if !(0.0..=2.0).contains(&model.temperature) {
             return Err(format!("{role}: the temperature must be between 0 and 2."));
@@ -260,6 +274,13 @@ pub fn apply_form(root: &mut Value, form: &ConfigForm) -> Result<(), String> {
         Value::from(DEFAULT_RESERVE_MIB),
     )?;
 
+    let folder = normalize_path(&form.models_dir, cfg!(windows));
+    if folder.is_empty() {
+        root.remove("models_dir");
+    } else {
+        root.insert(Value::from("models_dir"), Value::from(folder));
+    }
+
     let models = section(root, "models")?;
     for role in ROLES {
         let Some(model) = form.models.get(role) else {
@@ -279,6 +300,11 @@ pub fn apply_form(root: &mut Value, form: &ConfigForm) -> Result<(), String> {
         entry.insert(Value::from("max_context"), Value::from(model.max_context));
         entry.insert(Value::from("is_moe"), Value::from(model.is_moe));
         entry.insert(Value::from("temperature"), Value::from(model.temperature));
+        if model.reasoning_effort.is_empty() {
+            entry.remove("reasoning_effort");
+        } else {
+            entry.insert(Value::from("reasoning_effort"), Value::from(model.reasoning_effort.as_str()));
+        }
     }
     Ok(())
 }
@@ -429,6 +455,8 @@ mod tests {
 
         let mut form = form_from_root(&parse_root(SAMPLE).unwrap());
         form.models.get_mut("planner").unwrap().temperature = 0.5;
+        form.models.get_mut("planner").unwrap().reasoning_effort = "high".into();
+        form.models_dir = "/big/models".into();
         form.llama_binary = "/opt/llama/llama-server".into();
         save_form(&path, &form).unwrap();
 
@@ -470,7 +498,7 @@ mod tests {
     #[test]
     fn presets_paths_and_urls() {
         let presets = list_presets();
-        assert!(presets.len() >= 6);
+        assert!(presets.len() >= 8);
         assert!(presets.iter().all(|p| p.form.models.len() == 2 && !p.description.is_empty()));
         assert_eq!(normalize_path(" C:\\AI\\m.gguf ", true), "C:/AI/m.gguf");
         assert_eq!(normalize_path("/a\\b", false), "/a\\b");

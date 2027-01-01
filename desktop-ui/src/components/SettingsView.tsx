@@ -1,4 +1,4 @@
-import { FolderOpen, FolderSearch, Undo2 } from "lucide-react";
+import { FolderOpen, FolderSearch, RefreshCw, Undo2 } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 
 import type { Attempt } from "../App";
@@ -34,9 +34,10 @@ interface Props {
   info: AppInfo | null;
   attempt: Attempt;
   saveSettings: (change: Partial<Settings>) => Promise<boolean>;
+  refreshInfo: () => Promise<unknown>;
 }
 
-export default function SettingsView({ settings, autostart, info, attempt, saveSettings }: Props) {
+export default function SettingsView({ settings, autostart, info, attempt, saveSettings, refreshInfo }: Props) {
   const [busy, setBusy] = useState(false);
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
@@ -63,10 +64,11 @@ export default function SettingsView({ settings, autostart, info, attempt, saveS
   };
 
   return (
-    <div className="flex flex-col gap-5 overflow-y-auto p-5">
-      <h1 className="text-base font-semibold">Startup & Settings</h1>
+    <div className="overflow-y-auto">
+    <div className="page">
+      <h1 className="text-base font-semibold">Settings</h1>
       <section className="card">
-        <Row title="Launch LocalForge at system startup" hint="Opens this app when you sign in to your computer.">
+        <Row title="Open LocalForge when I sign in" hint="It is ready as soon as the computer is.">
           {(id) => (
             <input
               id={id}
@@ -79,19 +81,19 @@ export default function SettingsView({ settings, autostart, info, attempt, saveS
             />
           )}
         </Row>
-        <Row title="Start minimized to system tray" hint={autostart ? "No window appears at sign-in." : "Turn on launch at startup to use this."}>
+        <Row title="Open it without a window" hint={autostart ? "Find it beside the clock." : "Turn on the switch above to use this."}>
           {toggle("startMinimized", autostart)}
         </Row>
-        <Row title="Start the server when the app opens" hint="The server is ready without a click.">
+        <Row title="Start the models when the app opens" hint="You do not have to press Start LocalForge.">
           {toggle("autoStartServer")}
         </Row>
-        <Row title="Open OpenCode when the server is ready" hint="Happens once each time this app opens.">
+        <Row title="Open OpenCode when LocalForge is ready" hint="Happens once each time this app opens.">
           {toggle("autoLaunchOpencode")}
         </Row>
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
           <div className="min-w-0">
             <p className="font-medium">When the window closes</p>
-            <p className="mt-0.5 text-xs text-soft">{settings?.closeToTray === false ? "The server stops too." : "The server keeps running."}</p>
+            <p className="mt-0.5 text-xs text-soft">{settings?.closeToTray === false ? "LocalForge stops, and OpenCode loses its models." : "LocalForge keeps running beside the clock."}</p>
           </div>
           <div className="segments" role="group" aria-label="When the window closes">
             {([true, false] as const).map((value) => (
@@ -102,19 +104,19 @@ export default function SettingsView({ settings, autostart, info, attempt, saveS
                 aria-pressed={settings?.closeToTray === value}
                 onClick={() => void run(() => saveSettings({ closeToTray: value }))}
               >
-                {value ? "Minimize to tray" : "Quit"}
+                {value ? "Keep running" : "Stop"}
               </button>
             ))}
           </div>
         </div>
       </section>
 
-      <h2 className="heading">Config files</h2>
+      <h2 className="heading">Files</h2>
       <section className="card">
-        <FileRow title="LocalForge" path={info?.configPath ?? "…"} exists={info?.configExists ?? true}>
+        <FileRow title="LocalForge settings" path={info?.configPath ?? "…"} exists={info?.configExists ?? true}>
           <button type="button" className="btn" disabled={!info?.configExists} onClick={() => void attempt(() => api.reveal("config"))}>
             <FolderOpen />
-            Reveal in Folder
+            Show in folder
           </button>
           <button type="button" className="btn" disabled={busy} onClick={() => void chooseConfig()}>
             <FolderSearch />
@@ -127,14 +129,24 @@ export default function SettingsView({ settings, autostart, info, attempt, saveS
             </button>
           )}
         </FileRow>
-        <FileRow title="OpenCode" path={info?.opencodeConfigPath ?? "…"} exists={info?.opencodeConfigExists ?? true}>
+        <FileRow title="OpenCode settings" path={info?.opencodeConfigPath ?? "…"} exists={info?.opencodeConfigExists ?? true}>
           <button type="button" className="btn" disabled={!info?.opencodeConfigExists} onClick={() => void attempt(() => api.reveal("opencode"))}>
             <FolderOpen />
-            Reveal in Folder
+            Show in folder
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={busy}
+            onClick={() => void run(async () => void ((await attempt(() => api.syncOpencode(), "OpenCode is connected. Close OpenCode and open it again to see the models.")) && (await refreshInfo())))}
+          >
+            <RefreshCw />
+            {info?.opencodeConnected ? "Connect again" : "Connect OpenCode"}
           </button>
         </FileRow>
       </section>
       <p className="text-xs text-soft">LocalForge Desktop {info?.version}</p>
+    </div>
     </div>
   );
 }

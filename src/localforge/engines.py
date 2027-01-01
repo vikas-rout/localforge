@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -13,7 +14,7 @@ import subprocess
 import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -29,6 +30,8 @@ log = logging.getLogger("localforge.engines")
 EngineName = Literal["basalt", "llama-server"]
 # Removed from llama.cpp; current builds refuse to start with them.
 _LEGACY_FLAGS = {"--no-mmap", "--mlock"}
+WHOLE_MODEL_RESERVE_MIB = 512
+_NO_ROOM = re.compile(r"MiB available after weights")
 
 
 class EngineError(Exception):
@@ -112,18 +115,31 @@ class EngineProcess:
         except subprocess.TimeoutExpired:
             log.error("engine process %s did not exit", self._proc.pid)
 
-    def log_tail(self) -> str:
+    def log_text(self) -> str:
         try:
-            lines = self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            return self.log_path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return ""
-        return "\n".join(lines[-12:])
+
+    def log_tail(self) -> str:
+        return "\n".join(self.log_text().splitlines()[-12:])
 
 
 def find_binary(name: str) -> str | None:
     if os.path.isfile(name):
         return str(Path(name).resolve())
     return shutil.which(name)
+
+
+def slow_start_warning(name: str, log_text: str) -> str | None:
+    """Basalt says in its log when part of a model did not fit in memory. That makes every answer slow."""
+    found = re.search(r"experts on SSD \(([\d.]+) GiB\)", log_text)
+    if not found:
+        return None
+    return (
+        f"{name} does not fit in memory: {found.group(1)} GB of it is read from the disk, so answers are slow. "
+        "Close other programs and restart LocalForge, or choose a smaller model."
+    )
 
 
 def _port_in_use(port: int) -> bool:
@@ -138,21 +154,38 @@ def _port_in_use(port: int) -> bool:
         return False
 
 
-def write_basalt_config(cfg: Config, role: Role, hw: HardwareProfile, budget: Budget) -> Path:
+def _must_fit_whole(model: ModelConfig) -> bool:
+    """Muse Glimmer packs have no experts to move to RAM, so they start only if everything fits."""
+    name = Path(model.path or "").name.lower()
+    return name.startswith("muse-glimmer") and name.endswith(".basalt")
+
+
+def write_basalt_config(
+    cfg: Config, role: Role, hw: HardwareProfile, budget: Budget, *, without_drafter: bool = False
+) -> Path:
     model = cfg.model_for(role)
+    entry: dict[str, Any] = {
+        "model": str(Path(model.path or "").resolve()),
+        "alias": role,
+        "gpu": str(hw.gpu_index),
+        "kv": budget.basalt_kv,
+        "max-context": budget.max_context,
+        "vision": "dynamic",
+    }
+    if model.reasoning_effort:
+        entry["reasoning-effort"] = model.reasoning_effort
+    if model.thinking_budget:
+        entry["reasoning-budget-tokens"] = model.thinking_budget
+    reserve = budget.vram_reserve_mib
+    if _must_fit_whole(model):
+        reserve = min(reserve, WHOLE_MODEL_RESERVE_MIB)
+        entry["kv-resident"] = "auto"  # context that does not fit goes to RAM
+        if without_drafter:
+            entry["spec"] = 0
     document = {
         "version": 2,
-        "models": [
-            {
-                "model": str(Path(model.path or "").resolve()),
-                "alias": role,
-                "gpu": str(hw.gpu_index),
-                "kv": budget.basalt_kv,
-                "max-context": budget.max_context,
-                "vision": "dynamic",
-            }
-        ],
-        "engine": {"resident-experts": True, "vram-reserve-mib": budget.vram_reserve_mib},
+        "models": [entry],
+        "engine": {"resident-experts": True, "vram-reserve-mib": reserve},
         "server": {"host": "127.0.0.1", "port": cfg.basalt.port},
     }
     target = state_dir() / "run" / role / "basalt_config.json"
@@ -177,6 +210,10 @@ def _llama_argv(cfg: Config, role: Role, binary: str, gguf: str, budget: Budget,
     ]  # fmt: skip
     if model.is_moe:
         argv += ["--cpu-moe", "--moe-cache-fit"]
+    if model.reasoning_effort:
+        argv += ["--reasoning-effort", model.reasoning_effort]
+    if model.thinking_budget:
+        argv += ["--reasoning-budget", str(model.thinking_budget)]
     if model.mmproj:
         argv += ["--mmproj", model.mmproj]
     for arg in [*cfg.llama_server.extra_args, *model.extra_args]:
@@ -187,11 +224,14 @@ def _llama_argv(cfg: Config, role: Role, binary: str, gguf: str, budget: Budget,
     return argv
 
 
-def build_plan(cfg: Config, role: Role, hw: HardwareProfile, *, allow_basalt: bool = True) -> LaunchPlan:
+def build_plan(
+    cfg: Config, role: Role, hw: HardwareProfile, *, allow_basalt: bool = True, without_drafter: bool = False
+) -> LaunchPlan:
     """Pick the engine and build its command line. Writes the Basalt config when Basalt is chosen."""
     model = cfg.model_for(role)
+    ceiling = max(cfg.model_for(other).max_context for other in cfg.roles_sharing(role))
     budget = compute_budget(
-        hw, is_moe=model.is_moe, ceiling=model.max_context, min_reserve_mib=cfg.hardware.min_reserve_mib
+        hw, is_moe=model.is_moe, ceiling=ceiling, min_reserve_mib=cfg.hardware.min_reserve_mib
     )
     warnings: list[str] = []
     is_pack = bool(model.path and model.path.lower().endswith(".basalt"))
@@ -208,7 +248,10 @@ def build_plan(cfg: Config, role: Role, hw: HardwareProfile, *, allow_basalt: bo
         elif not os.path.isfile(model.path or ""):
             reason = f"the model file was not found ({model.path})"
         else:
-            config = write_basalt_config(cfg, role, hw, budget)
+            if _must_fit_whole(model) and budget.basalt_kv == "int8":
+                # Its context may use RAM, so the limit for dense models does not apply.
+                budget = replace(budget, max_context=ceiling)
+            config = write_basalt_config(cfg, role, hw, budget, without_drafter=without_drafter)
             argv = [binary, "serve", "--config", str(config)]
             return LaunchPlan(role, "basalt", argv, cfg.basalt.port, budget, warnings)
         warnings.append(f"{role}: {reason}; using llama-server instead")
@@ -270,7 +313,7 @@ class EngineSupervisor:
             await self._wait_vram_released()
             if self._closing:
                 raise EngineError("LocalForge is shutting down")
-            if not (self._plan and self._plan.role == role and self._alive()):
+            if not (self._plan and role in self.cfg.roles_sharing(self._plan.role) and self._alive()):
                 await self._wait_idle(None)
                 await self._load(role)
             assert self._plan is not None
@@ -330,6 +373,7 @@ class EngineSupervisor:
         plan = self._plan if self._alive() else None
         return {
             "active_role": plan.role if plan else None,
+            "active_model": self.cfg.model_for(plan.role).display_name if plan else None,
             "engine": plan.engine if plan else None,
             "max_context": plan.budget.max_context if plan else None,
             "warnings": plan.warnings if plan else [],
@@ -375,8 +419,22 @@ class EngineSupervisor:
         try:
             await self._start(plan)
         except EngineError as exc:
-            if plan.engine != "basalt" or not self.cfg.model_for(role).fallback_path:
-                raise
+            model = self.cfg.model_for(role)
+            if plan.engine == "basalt" and _must_fit_whole(model) and _NO_ROOM.search(str(exc)):
+                # Its drafter takes 1.7 GiB and only adds speed, so the same model still runs without it.
+                lean = build_plan(self.cfg, role, self.hardware, without_drafter=True)
+                lean.warnings.append(
+                    f"Other programs use much of the graphics memory, so {model.display_name} runs slower. "
+                    "Close them and restart LocalForge."
+                )
+                try:
+                    await self._start(lean)
+                    self.swaps += 1
+                    return
+                except EngineError as second:
+                    exc = second
+            if plan.engine != "basalt" or not model.fallback_path:
+                raise exc
             log.warning("Basalt failed to start: %s", exc)
             await self._start(build_plan(self.cfg, role, self.hardware, allow_basalt=False))
         self.swaps += 1
@@ -394,6 +452,12 @@ class EngineSupervisor:
         except BaseException:
             await asyncio.shield(asyncio.to_thread(handle.stop))
             raise
+        read_log = getattr(handle, "log_text", None)
+        name = self.cfg.model_for(plan.role).display_name or plan.role
+        warning = slow_start_warning(name, read_log()) if read_log else None
+        if warning:
+            plan.warnings.append(warning)
+            log.warning(warning)
         self._plan, self._handle = plan, handle
 
     async def _wait_healthy(self, plan: LaunchPlan, handle: ProcessHandle) -> None:

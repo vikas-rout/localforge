@@ -11,7 +11,12 @@ from localforge.config import ConfigError, load_config
 from localforge.hardware import HardwareProfile, compute_budget, recommend_preset, run_tool
 from localforge.paths import presets_dir
 
-APPLE = {"sysctl": str(32768 * 1024 * 1024)}
+
+def apple(gigabytes):
+    return {"sysctl": str(gigabytes * 1024**3)}
+
+
+APPLE = apple(32)
 
 
 @pytest.mark.parametrize(
@@ -24,10 +29,12 @@ APPLE = {"sysctl": str(32768 * 1024 * 1024)}
         (nvidia(24564, 1000, 8.9), {}, "nvidia", False, "24gb-universal", 131072, 131072, "int8"),
         (amd(16368, 400), {}, "amd", False, "16gb-universal", 65536, 131072, "int8"),
         (APPLE, {"system": "Darwin", "machine": "arm64"}, "apple", False, "apple-silicon", 131072, 131072, "int8"),
+        (apple(16), {"system": "Darwin", "machine": "arm64"}, "apple", False, "mac-mini", 65536, 131072, "int8"),
+        (apple(8), {"system": "Darwin", "machine": "arm64"}, "apple", False, "macbook-neo", 16384, 16384, "nvfp4"),
         ({"vulkaninfo": VULKAN_INTEL}, {}, "intel", False, "8gb-universal", 16384, 16384, "nvfp4"),
         ({}, {}, "cpu", False, "8gb-universal", 16384, 16384, "nvfp4"),
     ],
-    ids=["8gb", "12gb", "16gb-blackwell", "16gb", "24gb", "amd", "apple", "intel", "cpu"],
+    ids=["8gb", "12gb", "16gb-blackwell", "16gb", "24gb", "amd", "apple", "mac-mini", "macbook-neo", "intel", "cpu"],
 )
 def test_tiers(tools, where, vendor, blackwell, preset, dense, moe, kv):
     hw = profile(tools, **where)
@@ -50,12 +57,11 @@ def test_tier_boundaries(free, dense, moe):
     assert compute_budget(hw, is_moe=True).max_context == moe
 
 
-def test_busy_vram_steps_down_and_raises_the_reserve():
+def test_busy_vram_steps_down_and_is_not_counted_twice():
     idle, busy = profile(nvidia(16384, 500, 12.0)), profile(nvidia(16384, 9000, 12.0))
     assert compute_budget(idle).max_context == 65536
     assert compute_budget(busy).max_context == 32768
-    assert compute_budget(idle).vram_reserve_mib == 1268
-    assert compute_budget(busy).vram_reserve_mib == 9768
+    assert compute_budget(idle).vram_reserve_mib == compute_budget(busy).vram_reserve_mib == 1024
     assert compute_budget(idle, min_reserve_mib=4096).vram_reserve_mib == 4096
 
 
@@ -115,7 +121,7 @@ def test_doctor_writes_a_config_once(tmp_path, capsys):
 
 def test_presets_and_example_are_valid(tmp_path):
     files = [*presets_dir().glob("*.yaml"), presets_dir().parent / "localforge.example.yaml"]
-    assert len(files) == 7
+    assert len(files) == 9
     for path in files:
         assert "~" not in load_config(path).models.planner.path
 

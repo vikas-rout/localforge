@@ -190,15 +190,19 @@ def compute_budget(
         cap, kv, tier = (65536 if is_moe else 32768), "nvfp4", "compact"
     else:
         cap, kv, tier = 16384, "nvfp4", "minimal"
+    # Basalt keeps this much free on top of what other programs already use. Adding their use here
+    # would count it twice and push model weights out of VRAM.
     discrete = hw.gpu_available and not hw.unified_memory
-    reserve = max(min_reserve_mib, hw.used_mib + HEADROOM_MIB) if discrete else min_reserve_mib
+    reserve = max(min_reserve_mib, HEADROOM_MIB) if discrete else min_reserve_mib
     return Budget(min(cap, ceiling), reserve, kv, tier)
 
 
 def recommend_preset(hw: HardwareProfile) -> str:
     """Name of the file in ``presets/`` (without extension) that fits this machine."""
     if hw.vendor == "apple":
-        return "apple-silicon"
+        if hw.ram_mib < 12000:
+            return "macbook-neo"
+        return "mac-mini" if hw.ram_mib < 24000 else "apple-silicon"
     if hw.total_mib >= 22000:
         return "24gb-universal"
     if hw.total_mib >= 14500:

@@ -1,0 +1,19 @@
+# MacBook Neo (A18 Pro, 8 GB unified memory), and other 8 GB Macs such as the base M3 models.
+# Copy to ./localforge.yaml or ~/.config/localforge/localforge.yaml and set the model paths.
+# max_context is a ceiling: LocalForge lowers it when less memory is free.
+# Suggested model file: up to about 3 GB, such as Qwen3.5-4B-Q4_K_M.gguf. Use the same file for both
+# models: LocalForge then loads it once and never swaps.
+models:
+  planner:
+    engine: llama-server
+    path: ~/models/planner.gguf
+    max_context: 16384
+    temperature: 0.6
+  builder:
+    engine: llama-server
+    path: ~/models/builder.gguf
+    max_context: 16384
+    is_moe: false
+    temperature: 0.6
+hardware:
+  min_reserve_mib: 1024

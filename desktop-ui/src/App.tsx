@@ -2,11 +2,12 @@ import { CircleAlert, CircleCheck, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import DashboardView from "./components/DashboardView";
+import GetModelsView from "./components/GetModelsView";
 import LogsView from "./components/LogsView";
 import ModelsConfigView from "./components/ModelsConfigView";
 import SettingsView from "./components/SettingsView";
 import Sidebar, { type Tab } from "./components/Sidebar";
-import { api, errorText, on, type AppInfo, type LogLine, type Settings, type Telemetry } from "./lib/api";
+import { api, errorText, modelForm, modelName, on, type AppInfo, type ConfigView, type LogLine, type ModelSettings, type Overview, type Role, type Settings, type Telemetry } from "./lib/api";
 
 const MAX_LINES = 500;
 
@@ -18,6 +19,9 @@ export interface Notice {
 /** Runs an action and shows its error. Gives true when it worked. */
 export type Attempt = (work: () => Promise<unknown>, done?: string) => Promise<boolean>;
 
+/** Makes a model file the planner, the builder or both. */
+export type UseModel = (path: string, known: ModelSettings | null, roles: Role[]) => Promise<void>;
+
 function merge(before: LogLine[], fresh: LogLine[]): LogLine[] {
   const last = before.at(-1)?.id ?? 0;
   const added = fresh.filter((line) => line.id > last);
@@ -25,7 +29,7 @@ function merge(before: LogLine[], fresh: LogLine[]): LogLine[] {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>("dashboard");
+  const [tab, setTab] = useState<Tab>("home");
   const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -33,6 +37,9 @@ export default function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [unsaved, setUnsaved] = useState(false);
+  const [config, setConfig] = useState<ConfigView | null>(null);
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [downloading, setDownloading] = useState<number | null>(null);
 
   const attempt: Attempt = useCallback(async (work, done) => {
     try {
@@ -46,6 +53,15 @@ export default function App() {
   }, []);
 
   const refreshInfo = useCallback(() => attempt(async () => setInfo(await api.appInfo())), [attempt]);
+
+  const refreshModels = useCallback(() => attempt(async () => setOverview(await api.modelOverview())), [attempt]);
+  const loadConfig = useCallback(() => attempt(async () => setConfig(await api.loadConfig())), [attempt]);
+  const configPath = settings?.configPath;
+  useEffect(() => {
+    if (configPath === undefined) return;
+    void loadConfig();
+    void refreshModels();
+  }, [configPath, loadConfig, refreshModels]);
 
   useEffect(() => {
     // Listen first, then load, so nothing in between is lost.
@@ -86,11 +102,39 @@ export default function App() {
     [attempt, refreshInfo, settings],
   );
 
+  const external = telemetry?.external ?? false;
+  /** After every saved change: new names in OpenCode, fresh pages, and the server with the new models. */
+  const applyConfig = useCallback(
+    async (done: string) => {
+      await loadConfig();
+      void refreshInfo();
+      await attempt(() => api.syncOpencode(true));
+      void refreshModels();
+      await attempt(async () => {
+        if (!external) await api.restartServer();
+      }, external ? `${done} Restart LocalForge where it was started to use the change.` : `${done} LocalForge is restarting.`);
+    },
+    [attempt, external, loadConfig, refreshInfo, refreshModels],
+  );
+
+  const applyModel: UseModel = async (path, known, roles) => {
+    if (unsaved) {
+      setNotice({ kind: "bad", text: "The Models page has changes that are not saved. Save or undo them first." });
+      return;
+    }
+    const saved = await attempt(async () => {
+      const { form } = await api.loadConfig();
+      const model = modelForm(path, known, overview?.installed ?? []);
+      await api.saveConfig({ ...form, models: { ...form.models, ...Object.fromEntries(roles.map((role) => [role, model])) } });
+    });
+    if (saved) await applyConfig(`${modelName(path)} is now your ${roles.length > 1 ? "planner and builder" : roles[0]}.`);
+  };
+
   const page = (id: Tab) => `min-h-0 flex-1 ${tab === id ? "flex flex-col" : "hidden"}`;
 
   return (
     <div className="flex h-full">
-      <Sidebar tab={tab} state={telemetry?.state ?? "stopped"} unsaved={unsaved} onSelect={setTab} />
+      <Sidebar tab={tab} state={telemetry?.state ?? "stopped"} unsaved={unsaved} downloading={downloading} onSelect={setTab} />
       <main className="flex min-w-0 flex-1 flex-col">
         {notice && (
           <div role={notice.kind === "bad" ? "alert" : "status"} className="mx-5 mt-4 flex items-start gap-3 rounded-xl border border-line bg-raised py-2 pr-2 pl-3">
@@ -106,25 +150,39 @@ export default function App() {
           </div>
         )}
         {/* All pages stay alive, so unsaved changes and a running benchmark survive a change of tab. */}
-        <div className={page("dashboard")}>
-          <DashboardView telemetry={telemetry} attempt={attempt} />
+        <div className={page("home")}>
+          <DashboardView telemetry={telemetry} config={config} overview={overview} info={info} attempt={attempt} refreshInfo={refreshInfo} onOpen={setTab} />
         </div>
         <div className={page("models")}>
           <ModelsConfigView
             settings={settings}
             info={info}
-            external={telemetry?.external ?? false}
+            external={external}
+            view={config}
+            overview={overview}
+            reload={loadConfig}
             attempt={attempt}
             saveSettings={saveSettings}
             onUnsaved={setUnsaved}
-            onSaved={refreshInfo}
+            onSaved={applyConfig}
+            onGetModels={() => setTab("get")}
+          />
+        </div>
+        <div className={page("get")}>
+          <GetModelsView
+            overview={overview}
+            refresh={refreshModels}
+            builderPath={config?.form.models.builder?.path ?? ""}
+            plannerPath={config?.form.models.planner?.path ?? ""}
+            onUse={applyModel}
+            onProgress={setDownloading}
           />
         </div>
         <div className={page("logs")}>
           <LogsView logs={logs} active={tab === "logs"} attempt={attempt} onClear={() => setLogs([])} />
         </div>
         <div className={page("settings")}>
-          <SettingsView settings={settings} autostart={autostart} info={info} attempt={attempt} saveSettings={saveSettings} />
+          <SettingsView settings={settings} autostart={autostart} info={info} attempt={attempt} saveSettings={saveSettings} refreshInfo={refreshInfo} />
         </div>
       </main>
     </div>

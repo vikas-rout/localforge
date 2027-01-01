@@ -221,6 +221,34 @@ pub fn run_captured(mut command: Command, limit: Duration, cancel: Option<&Atomi
     Ok(Captured { code, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
 }
 
+/// Runs a command without a time limit and hands over each JSON line as it comes. None when it was stopped.
+pub fn run_lines(mut command: Command, cancel: &AtomicBool, line: impl Fn(Value) + Send + 'static) -> Result<Option<Captured>, String> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut process = Managed::spawn(command).map_err(|e| e.to_string())?;
+    let err = collect(process.child.stderr.take());
+    let pipe = process.child.stdout.take();
+    let out = thread::spawn(move || {
+        let mut last = String::new();
+        for text in pipe.into_iter().flat_map(|pipe| BufReader::new(pipe).lines()).map_while(Result::ok) {
+            if let Ok(value) = serde_json::from_str(&text) {
+                line(value);
+            }
+            last = text;
+        }
+        last
+    });
+    let code = loop {
+        if let Some(code) = process.exit_code() {
+            break code;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    Ok(Some(Captured { code, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() }))
+}
+
 fn collect<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<String> {
     thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -257,13 +285,23 @@ pub fn which(name: &str) -> Option<PathBuf> {
     search_dirs().into_iter().map(|dir| dir.join(&file)).find(|path| path.is_file())
 }
 
+/// `localforge init-opencode` writes its own path there, so it is known once OpenCode is connected.
+fn program_in_opencode(text: &str) -> Option<PathBuf> {
+    text.split("\"command\"").skip(1).find_map(|part| {
+        let list = part.get(part.find('[')?..=part.find(']')?)?;
+        let command: Vec<String> = serde_json::from_str(list).ok()?;
+        let program = PathBuf::from(command.first()?);
+        (command.len() == 2 && command[1] == "mcp" && program.file_stem()? == "localforge").then_some(program)
+    })
+}
+
 pub fn find_localforge(settings: &Settings) -> Result<PathBuf, String> {
     if !settings.localforge_path.is_empty() {
         let chosen = PathBuf::from(&settings.localforge_path);
         return if chosen.is_file() {
             Ok(chosen)
         } else {
-            Err(format!("The LocalForge program was not found at {}. Choose it again in Models & Config.", chosen.display()))
+            Err(format!("The LocalForge program was not found at {}. Choose it again in Models, under Programs and folders.", chosen.display()))
         };
     }
     let file = exe_name("localforge");
@@ -275,7 +313,11 @@ pub fn find_localforge(settings: &Settings) -> Result<PathBuf, String> {
         .chain(checkout)
         .find(|path| path.is_file())
         .or_else(|| which("localforge"))
-        .ok_or_else(|| "The LocalForge program was not found. Choose it in Models & Config.".to_string())
+        .or_else(|| {
+            let text = std::fs::read_to_string(config_io::opencode_config_path()).ok()?;
+            program_in_opencode(&text).filter(|path| path.is_file())
+        })
+        .ok_or_else(|| "The LocalForge program was not found. Choose it in Models, under Programs and folders.".to_string())
 }
 
 /// Folders that must come first in PATH so the engines start with their own libraries.
@@ -387,6 +429,7 @@ pub struct Telemetry {
     pub version: Option<String>,
     pub engine: Option<String>,
     pub active_role: Option<String>,
+    pub active_model: Option<String>,
     pub max_context: Option<u64>,
     pub inflight: u64,
     pub vram_held: bool,
@@ -680,7 +723,7 @@ fn watch(app: &AppHandle, generation: u64, url: &str) {
             }
         } else if !slow && started.elapsed() > Duration::from_secs(45) {
             slow = true;
-            let note = "This takes longer than usual. Live Logs shows what the server is doing.".to_string();
+            let note = "This takes longer than usual. The Logs page shows what LocalForge is doing.".to_string();
             if update(&daemon, generation, ServerState::Starting, Some(note)) {
                 publish(app);
             }
@@ -946,6 +989,7 @@ fn apply_status(next: &mut Telemetry, status: Option<&Value>) {
     next.version = text("version");
     next.engine = text("engine");
     next.active_role = text("active_role");
+    next.active_model = text("active_model");
     next.max_context = status["max_context"].as_u64();
     next.inflight = status["inflight"].as_u64().unwrap_or(0);
     next.vram_held = status["vram_held_by_studio"].as_bool().unwrap_or(false);
@@ -1058,6 +1102,15 @@ fn gpu_from_profile(profile: &Value) -> Option<Gpu> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_program_in_the_opencode_config() {
+        let text = r#"{ // mine
+          "mcp": {"servers": {"x": {"command": ["node", "mcp"]}, "localforge": {"command": ["/opt/lf/localforge", "mcp"]}}}}"#;
+        assert_eq!(program_in_opencode(text), Some(PathBuf::from("/opt/lf/localforge")));
+        assert_eq!(program_in_opencode(r#"{"command": ["python", "-m", "localforge.cli", "mcp"]}"#), None);
+        assert_eq!(program_in_opencode("\"command\" ] ["), None);
+    }
 
     #[test]
     fn reads_nvidia_rows() {

@@ -28,6 +28,7 @@ export interface Telemetry {
   version: string | null;
   engine: string | null;
   activeRole: string | null;
+  activeModel: string | null;
   maxContext: number | null;
   inflight: number;
   vramHeld: boolean;
@@ -54,12 +55,68 @@ export interface ModelForm {
   maxContext: number;
   isMoe: boolean;
   temperature: number;
+  /** Empty means the model's own default. */
+  reasoningEffort: Effort;
+}
+
+export type Effort = "" | "low" | "medium" | "high" | "xhigh";
+export type Fit = "good" | "slow" | "too-big" | "unsupported";
+
+/** Settings that LocalForge knows to work well for a model. */
+export interface ModelSettings {
+  engine: Engine;
+  is_moe: boolean;
+  temperature: number;
+  max_context: number;
+  reasoning_effort?: Effort;
+}
+
+export interface LocalModel {
+  path: string;
+  file: string;
+  name: string;
+  size: number;
+  fit: Fit;
+  settings: ModelSettings | null;
+}
+
+export interface HubFile {
+  repo: string;
+  file: string;
+  name: string;
+  size: number;
+  memory_gb: number;
+  fit: Fit;
+  about?: string;
+}
+
+export interface Overview {
+  folder: string;
+  free_disk: number;
+  /** The preset that suits this computer. */
+  preset: string;
+  installed: LocalModel[];
+  recommended: HubFile[];
+}
+
+export interface HubRepo {
+  repo: string;
+  downloads: number;
+  likes: number;
+}
+
+export interface DownloadStep {
+  state: "checking" | "downloading" | "reconnecting" | "done" | "saved";
+  done?: number;
+  total?: number;
 }
 
 export interface ConfigForm {
   basaltBinary: string;
   llamaBinary: string;
   minReserveMib: number;
+  /** Empty means the folder of the current models. */
+  modelsDir: string;
   models: Partial<Record<Role, ModelForm>>;
 }
 
@@ -92,6 +149,7 @@ export interface AppInfo {
   configExists: boolean;
   opencodeConfigPath: string;
   opencodeConfigExists: boolean;
+  opencodeConnected: boolean;
 }
 
 export interface BenchResult {
@@ -127,6 +185,7 @@ interface Events {
   logs: LogLine[];
   autostart: boolean;
   problem: string;
+  download: { file: string; step: DownloadStep };
 }
 
 const native = isTauri();
@@ -160,7 +219,14 @@ export const api = {
   setAutostart: (enabled: boolean) => call<void>("change_autostart", { enabled }),
   appInfo: () => call<AppInfo>("app_info"),
   reveal: (target: "config" | "opencode") => call<void>("reveal", { target }),
-  syncOpencode: () => call<string>("sync_opencode"),
+  /** With refresh, only the model names and limits change, and only if OpenCode is already connected. */
+  syncOpencode: (refresh = false) => call<string>("sync_opencode", { refresh }),
+  modelOverview: () => call<Overview>("model_overview"),
+  searchModels: (query: string) => call<HubRepo[]>("search_models", { query }),
+  modelFiles: (repo: string) => call<HubFile[]>("model_files", { repo }),
+  /** Gives the path of the model, or null when it was stopped. */
+  downloadModel: (repo: string, file: string) => call<string | null>("download_model", { repo, file }),
+  cancelDownload: (file: string) => call<void>("cancel_download", { file }),
   runDoctor: () => call<DoctorReport>("run_doctor"),
   runBench: (model: Role) => call<BenchResult>("run_bench", { model }),
   cancelBench: () => call<void>("cancel_bench"),
@@ -172,6 +238,10 @@ export async function pickFile(title: string, extensions?: string[]): Promise<st
   if (!native) return window.prompt(title);
   const filters = extensions ? [{ name: extensions.map((e) => `.${e}`).join(", "), extensions }] : [];
   return open({ title, filters, multiple: false, directory: false });
+}
+
+export async function pickFolder(title: string): Promise<string | null> {
+  return native ? open({ title, multiple: false, directory: true }) : window.prompt(title);
 }
 
 export async function copyText(text: string): Promise<void> {
@@ -196,6 +266,43 @@ export const errorText = (error: unknown): string => (error instanceof Error ? e
 /** 15384 MiB is shown as 15.0 GB. */
 export const gigabytes = (mib: number): string => `${(mib / 1024).toFixed(1)} GB`;
 
+/** 14878690804 bytes is shown as 14.9 GB, as Hugging Face does. */
+export const diskSize = (bytes: number): string => `${(bytes / 1e9).toFixed(1)} GB`;
+
+const forwardSlashes = (path: string) => path.replace(/^([A-Za-z]:)?\\.*/, (found) => found.replaceAll("\\", "/"));
+
+/** The same file, however its path is written. */
+export function samePath(a: string, b: string): boolean {
+  const [x, y] = [a, b].map((path) => forwardSlashes(path).toLowerCase()) as [string, string];
+  if (x === y) return true;
+  const [home, full] = x.startsWith("~/") ? [x, y] : [y, x];
+  return home.startsWith("~/") && !full.startsWith("~/") && full.endsWith(home.slice(1));
+}
+
+/** A readable name for a model file, the same as the server makes. */
+export function modelName(path: string): string {
+  const stem = (path.split(/[\\/]/).at(-1) ?? "").replace(/\.(gguf|basalt)$/i, "").replace(/-\d{5}-of-\d{5}$/, "");
+  const words = stem.split("-").filter(Boolean);
+  const end = words.findIndex((word, i) => i > 0 && /^(UD|NVFP4|MXFP\d|STQ|I?Q\d.*|TQ\d.*|BF16|F16|FP8|F32|QUASAR|Instruct|it|GGUF|\d{4})$/i.test(word));
+  return (end < 0 ? words : words.slice(0, end)).join(" ") || stem;
+}
+
+/** The form entry for a model file, with settings that suit it. */
+export function modelForm(path: string, known: ModelSettings | null, installed: LocalModel[]): ModelForm {
+  const basalt = /\.basalt$/i.test(path);
+  const spare = installed.find((model) => /\.gguf$/i.test(model.file) && model.fit === "good");
+  return {
+    engine: known?.engine ?? "auto",
+    path,
+    fallbackPath: basalt ? (spare?.path ?? "") : "",
+    maxContext: known?.max_context ?? 65536,
+    // Names such as 35B-A3B say that only 3 of 35 billion values work at a time.
+    isMoe: known?.is_moe ?? /\d+B-A[\d.]+B/i.test(path),
+    temperature: known?.temperature ?? 0.6,
+    reasoningEffort: known?.reasoning_effort ?? "",
+  };
+}
+
 // -- sample data for `npm run dev` without Tauri ------------------------------------------------------
 // Open with ?state=stopped, failed, external, idle or nogpu to see the other states.
 
@@ -211,10 +318,11 @@ const sample = {
     version: "0.1.0",
     engine: off(scene) ? null : "basalt",
     activeRole: off(scene) ? null : "builder",
+    activeModel: off(scene) ? null : "Qwen4 35B A3B",
     maxContext: off(scene) ? null : 131072,
     inflight: off(scene) ? 0 : 1,
     vramHeld: false,
-    warnings: [],
+    warnings: scene === "slow" ? ["Qwen4 35B A3B does not fit in memory: 9.4 GB of it is read from the disk, so answers are slow. Close other programs and restart LocalForge, or choose a smaller model."] : [],
     tier: "standard",
     gpu:
       scene === "nogpu"
@@ -230,10 +338,14 @@ const sample = {
       basaltBinary: "basalt",
       llamaBinary: "llama-server",
       minReserveMib: 1024,
-      models: {
-        planner: { engine: "llama-server", path: "~/models/planner.gguf", fallbackPath: "", maxContext: 32768, isMoe: false, temperature: 0.3 },
-        builder: { engine: "basalt", path: "~/models/builder.basalt", fallbackPath: "~/models/builder.gguf", maxContext: 131072, isMoe: true, temperature: 0.6 },
-      },
+      modelsDir: "",
+      models:
+        scene === "new"
+          ? {}
+          : {
+              planner: { engine: "llama-server", path: "~/models/Devstral-Small-2-24B-Instruct-2512-Q3_K_XL.gguf", fallbackPath: "", maxContext: 32768, isMoe: false, temperature: 0.3, reasoningEffort: "" },
+              builder: { engine: "basalt", path: "~/models/Qwen4-35B-A3B-NVFP4.basalt", fallbackPath: "", maxContext: 131072, isMoe: true, temperature: 0.6, reasoningEffort: "" },
+            },
     },
   } as ConfigView,
   settings: {
@@ -244,6 +356,25 @@ const sample = {
     autoLaunchOpencode: false,
     closeToTray: true,
   } as Settings,
+  overview: {
+    folder: "~/models",
+    free_disk: 143e9,
+    preset: "16gb-blackwell",
+    installed:
+      scene === "new"
+        ? []
+        : [
+            { path: "~/models/Devstral-Small-2-24B-Instruct-2512-Q3_K_XL.gguf", file: "Devstral-Small-2-24B-Instruct-2512-Q3_K_XL.gguf", name: "Devstral Small 2 24B", size: 11.9e9, fit: "good", settings: null },
+            { path: "~/models/Qwen4-35B-A3B-NVFP4.basalt", file: "Qwen4-35B-A3B-NVFP4.basalt", name: "Qwen4 35B A3B", size: 34.4e9, fit: "slow", settings: null },
+          ],
+    recommended: [
+      { repo: "florian862-art/Muse-Glimmer-1.5-30B-STQ-Basalt", file: "Muse-Glimmer-1.5-30B-STQ-3.00bpw-Attn3.50.basalt", name: "Muse Glimmer 1.5 30B", size: 14.9e9, memory_gb: 13.5, fit: "good", about: "Strongest coding agent for a 16 GB card. Fits completely on the card." },
+      { repo: "ornith-ai/Ornith-1.5-9B-GGUF", file: "Ornith-1.5-9B-Q4_K_M.gguf", name: "Ornith 1.5 9B", size: 5.8e9, memory_gb: 7.5, fit: "good", about: "Small coding agent for a Mac mini with 16 GB or a card with 8 to 12 GB." },
+      { repo: "unsloth/Muse-Glimmer-1.5-30B-GGUF", file: "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf", name: "Muse Glimmer 1.5 30B", size: 15.7e9, memory_gb: 17, fit: "slow", about: "Strongest coding agent for 24 GB cards and Macs with 32 GB or more." },
+    ],
+  } as Overview,
+  stopped: new Set<string>(),
+  connected: scene !== "new",
   autostart: false,
   logs: [] as LogLine[],
   cancelled: false,
@@ -298,7 +429,7 @@ async function mock(command: string, args: Record<string, unknown> = {}): Promis
       sample.config.form = structuredClone(args["form"] as ConfigForm);
       return;
     case "list_presets":
-      return ["8gb-universal", "12gb-universal", "16gb-universal", "16gb-blackwell", "24gb-universal", "apple-silicon"].map((name) => {
+      return ["8gb-universal", "12gb-universal", "16gb-universal", "16gb-blackwell", "24gb-universal", "macbook-neo", "mac-mini", "apple-silicon"].map((name) => {
         const form = structuredClone(sample.config.form);
         for (const model of Object.values(form.models)) Object.assign(model, { maxContext: name.startsWith("8") ? 32768 : 65536, engine: "llama-server" });
         return { name, description: `Sample description of ${name}.`, form };
@@ -313,15 +444,50 @@ async function mock(command: string, args: Record<string, unknown> = {}): Promis
       return send("autostart", sample.autostart);
     case "app_info":
       return {
-        version: "0.2.2",
+        version: "0.3.0",
         localforgePath: "/usr/local/bin/localforge",
         opencodeApp: "/Applications/OpenCode.app",
         configPath: sample.config.path,
         configExists: true,
         opencodeConfigPath: "~/.config/opencode/opencode.jsonc",
-        opencodeConfigExists: false,
+        opencodeConfigExists: sample.connected,
+        opencodeConnected: sample.connected,
       } satisfies AppInfo;
+    case "model_overview":
+      return structuredClone(sample.overview);
+    case "search_models":
+      if (String(args["query"]).includes("offline")) throw "Hugging Face could not be reached. Check your internet connection.";
+      if (String(args["query"]).includes("zzz")) return [];
+      return [
+        { repo: "unsloth/Qwen3.5-4B-GGUF", downloads: 3114236, likes: 420 },
+        { repo: "a-publisher-with-a-long-name/A-Model-With-A-Very-Long-Name-30B-Instruct-Extra-Edition-GGUF", downloads: 1979, likes: 3 },
+      ] satisfies HubRepo[];
+    case "model_files":
+      return (["Q2_K", "Q4_K_M", "Q8_0"] as const).map((quant, i) => ({
+        repo: String(args["repo"]),
+        file: `Qwen3.5-4B-${quant}.gguf`,
+        name: "Qwen3.5 4B",
+        size: (i + 1) * 6e9,
+        memory_gb: (i + 1) * 6,
+        fit: (["good", "slow", "too-big"] as const)[i] ?? "good",
+      })) satisfies HubFile[];
+    case "download_model": {
+      const file = String(args["file"]);
+      sample.stopped.delete(file);
+      for (let i = 0; i <= 40; i++) {
+        send("download", { file, step: { state: "downloading", done: (i / 40) * 14.9e9, total: 14.9e9 } });
+        await wait(150);
+        if (sample.stopped.has(file)) return null;
+      }
+      const path = `~/models/${file}`;
+      sample.overview.installed.push({ path, file, name: modelName(file), size: 14.9e9, fit: "good", settings: null });
+      return path;
+    }
+    case "cancel_download":
+      sample.stopped.add(String(args["file"]));
+      return;
     case "sync_opencode":
+      if (!args["refresh"]) sample.connected = true;
       return "wrote ~/.config/opencode/opencode.jsonc";
     case "cancel_bench":
       sample.cancelled = true;

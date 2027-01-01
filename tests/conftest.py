@@ -57,6 +57,7 @@ def isolated_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.
                  "LOCALFORGE_HOST", "LOCALFORGE_PORT", "LOCALFORGE_LLAMA_SERVER", "LOCALFORGE_BASALT",
                  "LOCALFORGE_COMFYUI_URL"):  # fmt: skip
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(home)  # ./localforge.yaml of the checkout counts as real settings
     return home
 
 
