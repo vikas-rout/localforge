@@ -75,6 +75,23 @@ Without `uv`: `python -m venv .venv`, then `pip install -e ".[dev]"` inside it. 
 
 In OpenCode, use the **plan** agent to write `BLUEPRINT.md`, then switch to **build**.
 
+## Desktop Control Center (Windows / macOS / Linux)
+
+`desktop-ui/` is a small [Tauri](https://tauri.app) app that runs LocalForge from the system tray (menu bar on macOS). It starts and stops the server, shows VRAM, RAM and the loaded model, edits `localforge.yaml`, streams the logs, runs benchmarks and `doctor`, and can start silently at login. It uses the web view of the operating system, so it takes no VRAM for a bundled browser.
+
+The app controls the `localforge` program and does not contain it. It finds `localforge` next to itself, in this checkout or on `PATH`, or you choose it under *Models & Config*.
+
+**Installers.** Every `v*` tag runs [`release-desktop.yml`](.github/workflows/release-desktop.yml), which builds `.msi`, `.exe`, `.dmg`, `.AppImage` and `.deb` files and publishes them in one GitHub release. They are not signed with a paid certificate, so Windows and macOS ask for confirmation. The tag must match the version in `desktop-ui/package.json`.
+
+**Local build.** You need Node.js 22 or later, [Rust](https://rustup.rs) and the [Tauri system packages](https://tauri.app/start/prerequisites/) (on Windows, the Visual Studio C++ build tools):
+
+```bash
+cd desktop-ui
+npm install
+npm run tauri build     # installers go to src-tauri/target/release/bundle
+npm run tauri dev       # or run it with live reload
+```
+
 ## Commands
 
 | Command | Purpose |
