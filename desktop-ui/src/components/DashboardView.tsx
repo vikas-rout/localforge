@@ -1,60 +1,66 @@
-import { Copy, ExternalLink, Gauge, MemoryStick, Play, RotateCw, Square, Stethoscope, X } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Check, Download, ExternalLink, Gauge, Link, MemoryStick, Play, RotateCw, SlidersHorizontal, Square } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import type { Attempt } from "../App";
-import { api, copyText, errorText, gigabytes, type BenchResult, type DoctorReport, type Role, type Telemetry } from "../lib/api";
+import { api, diskSize, errorText, gigabytes, modelName, ROLES, samePath, titleFor, type AppInfo, type BenchResult, type ConfigView, type EngineInfo, type Overview, type Role, type Telemetry } from "../lib/api";
+import { ENGINES, type Downloads } from "../lib/downloads";
+import type { Tab } from "./Sidebar";
 import StatusBadge from "./StatusBadge";
+import { Page, Progress, Row, Section, StopButton } from "./ui";
 
-const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
-const engineName = (engine: string) => (engine === "basalt" ? "Basalt" : engine);
-
-function Tile({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="card flex min-w-0 flex-col p-4">
-      <h2 className="label">{title}</h2>
-      {children}
-    </section>
-  );
-}
-
-function Big({ children }: { children: ReactNode }) {
-  return <p className="mt-1 truncate font-mono text-xl font-semibold tabular-nums">{children}</p>;
-}
+const ROLE_TITLES: Record<Role, string> = { planner: "Planner", builder: "Builder" };
 
 function Meter({ label, used, total }: { label: string; used: number; total: number }) {
   const share = total > 0 ? Math.min(100, (used / total) * 100) : 0;
   const color = share >= 95 ? "bg-rose-400" : share >= 85 ? "bg-amber-400" : "bg-emerald-400";
   return (
-    <div
-      role="meter"
-      aria-label={label}
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={Math.round(share)}
-      className="mt-3 h-2 overflow-hidden rounded-full bg-zinc-800"
-    >
-      <div className={`h-full rounded-full transition-[width] duration-500 ${color}`} style={{ width: `${share}%` }} />
+    <div className="w-full">
+      <p className="hint text-right tabular-nums">{total ? `${gigabytes(used)} of ${gigabytes(total)} in use` : "Unknown"}</p>
+      <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share)} className="mt-1.5 h-2 overflow-hidden rounded-full bg-zinc-800">
+        <div className={`h-full rounded-full transition-[width] duration-500 ${color}`} style={{ width: `${share}%` }} />
+      </div>
     </div>
   );
 }
 
-function Note({ children }: { children: ReactNode }) {
-  return <p className="mt-2 text-xs text-soft">{children}</p>;
+/** One setup step. Only the next one to do has a green button. */
+function Step({ number, done, title, hint, below, children }: { number: number; done: boolean; title: string; hint: string; below?: ReactNode; children: ReactNode }) {
+  return (
+    <Row
+      title={
+        <>
+          <span className={`flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${done ? "bg-emerald-400 text-zinc-950" : "border border-line bg-raised"}`}>
+            {done ? <Check className="size-3.5" role="img" aria-label="Done" /> : number}
+          </span>
+          {title}
+        </>
+      }
+      hint={done ? undefined : <span className="block pl-8">{hint}</span>}
+      below={below}
+    >
+      {done ? null : children}
+    </Row>
+  );
 }
 
-function Bench({ role, enabled, busy, setBusy }: { role: Role; enabled: boolean; busy: Role | null; setBusy: (role: Role | null) => void }) {
+function SpeedTest({ role, title, path, running, busy, setBusy }: { role: Role; title: string; path: string; running: boolean; busy: Role | null; setBusy: (role: Role | null) => void }) {
   const [result, setResult] = useState<BenchResult | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [seconds, setSeconds] = useState(0);
-  const running = busy === role;
+  const testing = busy === role;
 
   useEffect(() => {
-    if (!running) return;
+    if (!testing) return;
     const started = Date.now();
     setSeconds(0);
     const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 250);
     return () => clearInterval(timer);
-  }, [running]);
+  }, [testing]);
+  // A result belongs to the model it was measured with.
+  useEffect(() => {
+    setResult(null);
+    setProblem(null);
+  }, [path]);
 
   const run = async () => {
     setBusy(role);
@@ -68,152 +74,54 @@ function Bench({ role, enabled, busy, setBusy }: { role: Role; enabled: boolean;
       setBusy(null);
     }
   };
-
+  const hint = testing ? (
+    `Testing for ${seconds} s. Loading the model can take a few minutes.`
+  ) : problem ? (
+    <span className="text-rose-300">{problem}</span>
+  ) : result ? (
+    <>
+      <strong className="font-semibold text-ink tabular-nums">{result.tokensPerSec.toFixed(1)} tokens a second</strong>, first word after {result.firstTokenSec.toFixed(1)} s
+    </>
+  ) : running ? (
+    "Writes a short answer and measures it."
+  ) : (
+    "Start LocalForge first."
+  );
   return (
-    <section className="card min-w-0 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="heading">{capital(role)}</h3>
-        {running ? (
-          <button type="button" className="btn" onClick={() => void api.cancelBench()}>
-            <X />
-            Cancel
-          </button>
-        ) : (
-          <button type="button" className="btn" disabled={!enabled || busy !== null} onClick={() => void run()}>
-            <Gauge />
-            Benchmark {capital(role)}
-          </button>
-        )}
-      </div>
-      <dl className="mt-3 grid grid-cols-2 gap-3">
-        <div>
-          <dt className="label">First token</dt>
-          <dd className="mt-0.5 font-mono text-lg font-semibold tabular-nums">{result ? `${result.firstTokenSec.toFixed(2)} s` : "–"}</dd>
-        </div>
-        <div>
-          <dt className="label">Speed</dt>
-          <dd className="mt-0.5 font-mono text-lg font-semibold tabular-nums">{result ? `${result.tokensPerSec.toFixed(1)} tok/s` : "–"}</dd>
-        </div>
-      </dl>
-      <p className={`mt-2 text-xs break-words ${problem ? "text-rose-300" : "text-soft"}`} aria-live="polite">
-        {running
-          ? `Running for ${seconds} s. Loading the model can take a few minutes.`
-          : (problem ?? (result ? `Measured over ${result.tokens} tokens. First token includes any model load.` : "Loads this model first if it is not in memory."))}
-      </p>
-    </section>
+    <Row title={title} hint={<span aria-live="polite">{hint}</span>}>
+      {testing ? (
+        <StopButton onClick={() => void api.cancelBench()} />
+      ) : (
+        <button type="button" className="btn" disabled={!running || busy !== null} onClick={() => void run()}>
+          <Gauge />
+          Test speed
+        </button>
+      )}
+    </Row>
   );
 }
 
-function doctorRows(report: DoctorReport): [string, string, boolean][] {
-  const hw = report.hardware;
-  const memory = hw.total_mib
-    ? `${gigabytes(hw.total_mib)} total, ${gigabytes(hw.free_mib)} free`
-    : hw.gpu_available
-      ? "Unknown. Set hardware.vram_total_mib in localforge.yaml"
-      : `No GPU memory, ${gigabytes(hw.ram_mib)} RAM`;
-  return [
-    ["LocalForge", report.version, true],
-    ["Device", hw.name, true],
-    ["Memory", memory, hw.total_mib > 0 || !hw.gpu_available],
-    ["Blackwell Turbo", hw.is_blackwell ? "Supported" : "Not supported (optional)", true],
-    ["Recommended preset", report.recommended_preset, true],
-    ["Config file", report.config ?? "None. Using the defaults", report.config !== null],
-    ["llama-server", report.llama_server ?? "Not found", report.llama_server !== null],
-    ["Basalt", report.basalt ?? "Not found (optional)", true],
-    ["ComfyUI", report.comfyui ? "Running" : "Not running (optional)", true],
-    ["Server", report.router ? "Running" : "Not running", report.router],
-    ...Object.entries(report.models).map(([role, model]): [string, string, boolean] => [
-      `${capital(role)} model`,
-      !model.path
-        ? "Not set"
-        : model.exists
-          ? `Found. Context up to ${model.max_context.toLocaleString("en-US")} (${model.tier} tier)`
-          : `File not found: ${model.path}`,
-      model.exists,
-    ]),
-  ];
+interface Props {
+  telemetry: Telemetry | null;
+  config: ConfigView | null;
+  overview: Overview | null;
+  engines: EngineInfo[] | null;
+  info: AppInfo | null;
+  downloads: Downloads;
+  attempt: Attempt;
+  refreshInfo: () => Promise<unknown>;
+  installEngines: (again: boolean) => Promise<void>;
+  connect: () => Promise<void>;
+  onOpen: (tab: Tab) => void;
 }
 
-function Doctor({ onClose }: { onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [report, setReport] = useState<DoctorReport | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    let current = true;
-    dialog.current?.showModal();
-    api.runDoctor().then(
-      (value) => current && setReport(value),
-      (error: unknown) => current && setProblem(errorText(error)),
-    );
-    return () => {
-      current = false;
-    };
-  }, []);
-
-  const rows = report ? doctorRows(report) : [];
-  const copy = () =>
-    copyText(rows.map(([name, value]) => `${name}: ${value}`).join("\n")).then(
-      () => setCopied(true),
-      (error: unknown) => setProblem(errorText(error)),
-    );
-
-  return (
-    <dialog
-      ref={dialog}
-      aria-labelledby="doctor-title"
-      onClose={onClose}
-      onClick={(event) => event.target === dialog.current && dialog.current.close()}
-      className="m-auto w-[min(36rem,calc(100vw-3rem))] rounded-xl border border-line bg-card p-0 text-ink backdrop:bg-black/70"
-    >
-      <div className="flex max-h-[calc(100vh-4rem)] flex-col">
-        <h2 id="doctor-title" className="border-b border-line px-5 py-4 text-base font-semibold">
-          Doctor
-        </h2>
-        <div className="min-h-40 overflow-y-auto px-5 py-2">
-          {problem && <p className="py-3 break-words text-rose-300">{problem}</p>}
-          {!report && !problem && <p className="py-3 text-soft">Checking hardware, engines and models…</p>}
-          <dl>
-            {rows.map(([name, value, good]) => (
-              <div key={name} className="grid gap-x-3 gap-y-0.5 sm:grid-cols-[10rem_1fr] border-b border-line py-2.5 last:border-0">
-                <dt className="text-soft">{name}</dt>
-                <dd className={`min-w-0 break-words ${good ? "" : "text-amber-300"}`}>{value}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-        <div className="flex justify-end gap-2 border-t border-line px-5 py-4">
-          <button type="button" className="btn" disabled={!report} onClick={() => void copy()}>
-            <Copy />
-            {copied ? "Copied" : "Copy report"}
-          </button>
-          <button type="button" className="btn btn-primary" onClick={() => dialog.current?.close()}>
-            Close
-          </button>
-        </div>
-      </div>
-    </dialog>
-  );
-}
-
-export default function DashboardView({ telemetry, attempt }: { telemetry: Telemetry | null; attempt: Attempt }) {
+export default function DashboardView({ telemetry, config, overview, engines, info, downloads, attempt, refreshInfo, installEngines, connect, onOpen }: Props) {
   const [working, setWorking] = useState<string | null>(null);
-  const [benching, setBenching] = useState<Role | null>(null);
-  const [doctor, setDoctor] = useState(false);
+  const [testing, setTesting] = useState<Role | null>(null);
 
   const act = async (name: string, work: () => Promise<unknown>, done?: string) => {
     setWorking(name);
     await attempt(work, done);
-    setWorking(null);
-  };
-  const freeVram = async () => {
-    setWorking("free");
-    let text = "";
-    const worked = await attempt(async () => {
-      text = await api.freeVram();
-    });
-    if (worked) await attempt(async () => undefined, text);
     setWorking(null);
   };
 
@@ -222,104 +130,199 @@ export default function DashboardView({ telemetry, attempt }: { telemetry: Telem
   const on = running || state === "starting";
   const external = telemetry?.external ?? false;
   const locked = working !== null || state === "stopping" || telemetry === null;
+  const externalHint = external ? "It was started outside this app" : undefined;
   const gpu = telemetry?.gpu ?? null;
-  const externalHint = external ? "This server was started outside this app" : undefined;
+
+  const models = config?.form.models ?? {};
+  const cards = ROLES.flatMap((role) => {
+    const path = models[role]?.path;
+    return path ? [{ role, path, missing: overview !== null && !overview.installed.some((model) => samePath(model.path, path)) }] : [];
+  });
+  const [first, second] = cards;
+  const single = first && second && samePath(first.path, second.path);
+  const shown = single ? [first] : cards;
+
+  const program = info === null || info.localforgePath !== null;
+  const job = downloads.jobs[ENGINES];
+  const hasEngines = engines === null || (engines.length > 0 && engines.every((engine) => engine.path));
+  const chosen = cards.length > 0 && !cards.some((card) => card.missing);
+  const hasApp = info === null || info.opencodeApp !== null;
+  const connected = info?.opencodeConnected ?? false;
+  const known = info !== null && config !== null && overview !== null && engines !== null;
+  const ready = hasEngines && chosen && hasApp && connected;
+  // The first step that is not done yet.
+  const next = !hasEngines ? 1 : !chosen ? 2 : !hasApp || !connected ? 3 : 4;
+  const look = (step: number) => `btn ${next === step ? "btn-primary" : ""}`;
+
+  const sentence = !program
+    ? "The LocalForge program was not found. Install LocalForge Desktop again."
+    : external
+      ? "Started outside this app, so stop or restart it where it was started."
+      : !known
+        ? "Checking your setup…"
+        : !ready
+          ? "Follow the steps below. It takes a few minutes, and only once."
+          : running
+            ? "Your models are ready. Open OpenCode and type what you want to build."
+            : on
+              ? "One moment…"
+              : "Press Start to use your models in OpenCode.";
+  const loaded = running && telemetry?.activeRole;
+  const names = ROLES.map((role) => titleFor(models, role));
 
   return (
-    <div className="flex flex-col gap-4 overflow-y-auto p-5">
-      <section className="card p-4">
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <h1 className="text-base">
-            <StatusBadge state={state} />
-          </h1>
-          {running && <span className="truncate font-mono text-xs text-soft select-text">{telemetry?.url}/v1</span>}
-        </div>
-        {telemetry?.message && (
-          <p className={`mt-2 max-h-24 overflow-y-auto break-words ${state === "failed" ? "text-rose-300" : "text-soft"}`}>{telemetry.message}</p>
-        )}
-        {external && <p className="mt-2 text-soft">Started outside this app, so stop or restart it where it was started.</p>}
-        {telemetry?.warnings.map((warning) => (
-          <p key={warning} className="mt-2 break-words text-amber-300">
-            {warning}
-          </p>
-        ))}
-        <div className="mt-4 flex flex-wrap gap-2">
+    <Page title="Home" text="Runs AI models on your own computer, for OpenCode.">
+      <section className="card overflow-hidden">
+        <Row
+          title={
+            <span className="text-base">
+              <StatusBadge state={state} />
+            </span>
+          }
+          hint={sentence}
+          below={
+            (telemetry?.message || telemetry?.warnings.length) ? (
+              <div className="grid gap-1.5">
+                {telemetry.message && <p className={`max-h-24 overflow-y-auto text-xs break-words ${state === "failed" ? "text-rose-300" : "text-soft"}`}>{telemetry.message}</p>}
+                {telemetry.warnings.map((warning) => (
+                  <p key={warning} className="text-xs break-words text-amber-300">
+                    {warning}
+                  </p>
+                ))}
+              </div>
+            ) : undefined
+          }
+        >
           {on ? (
-            <button type="button" className="btn" disabled={locked || external} title={externalHint} onClick={() => void act("stop", api.stopServer)}>
-              <Square />
-              Stop
-            </button>
+            <>
+              <button type="button" className="btn" disabled={locked || external} title={externalHint} onClick={() => void act("restart", api.restartServer)}>
+                <RotateCw />
+                Restart
+              </button>
+              <button type="button" className="btn" disabled={locked || external} title={externalHint} onClick={() => void act("stop", api.stopServer)}>
+                <Square />
+                Stop
+              </button>
+            </>
           ) : (
-            <button type="button" className="btn btn-primary" disabled={locked} onClick={() => void act("start", api.startServer)}>
+            <button type="button" className={`btn ${ready ? "btn-primary" : ""}`} disabled={locked || !program || !chosen} title={chosen ? undefined : "Choose a model first"} onClick={() => void act("start", api.startServer)}>
               <Play />
               Start
             </button>
           )}
-          <button type="button" className="btn" disabled={locked || external || !on} title={externalHint} onClick={() => void act("restart", api.restartServer)}>
-            <RotateCw />
-            Restart
-          </button>
-          <button type="button" className="btn" disabled={working !== null} onClick={() => void act("opencode", api.openOpencode, "Opening OpenCode.")}>
-            <ExternalLink />
-            Open OpenCode
-          </button>
-          <button type="button" className="btn" disabled={locked || !running} onClick={() => void freeVram()}>
-            <MemoryStick />
-            {working === "free" ? "Freeing…" : "Free VRAM"}
-          </button>
-        </div>
+        </Row>
+        {ready && (
+          <Row
+            title="OpenCode"
+            hint={
+              <>
+                Choose <strong className="font-semibold text-ink">{names[0]}</strong> to plan, or <strong className="font-semibold text-ink">{names[1]}</strong> to write code.
+              </>
+            }
+          >
+            <button type="button" className={`btn ${running ? "btn-primary" : ""}`} disabled={working !== null} onClick={() => void act("opencode", api.openOpencode, "Opening OpenCode.")}>
+              <ExternalLink />
+              Open OpenCode
+            </button>
+          </Row>
+        )}
       </section>
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Tile title="Active model">
-          <Big>{telemetry?.activeRole ? capital(telemetry.activeRole) : telemetry?.vramHeld ? "Studio" : "Idle"}</Big>
-          <Note>
-            {telemetry?.engine
-              ? `${engineName(telemetry.engine)}, context ${(telemetry.maxContext ?? 0).toLocaleString("en-US")}${telemetry.inflight ? ", answering now" : ""}`
-              : telemetry?.vramHeld
-                ? "Image generation is using the GPU"
-                : running
-                  ? "A model loads with the first message"
-                  : "The server is not running"}
-          </Note>
-        </Tile>
-        <Tile title="Compute tier">
-          <Big>{telemetry?.tier ? capital(telemetry.tier) : "–"}</Big>
-          <Note>
-            <span className={`mr-1.5 inline-block size-2 rounded-full ${gpu?.isBlackwell ? "bg-emerald-400" : "bg-zinc-500"}`} aria-hidden />
-            Blackwell Turbo {gpu?.isBlackwell ? "supported" : "not available"}
-          </Note>
-        </Tile>
-        <Tile title={gpu?.unified ? "Unified memory for models" : "VRAM"}>
-          <Big>{gpu?.totalMib ? `${gigabytes(gpu.usedMib)} / ${gigabytes(gpu.totalMib)}` : "–"}</Big>
-          <Meter label="VRAM in use" used={gpu?.usedMib ?? 0} total={gpu?.totalMib ?? 0} />
-          <Note>
-            {!gpu
-              ? "No GPU numbers available"
-              : !gpu.totalMib
-                ? `${gpu.name} does not report its memory`
-                : `${gpu.freeMib.toLocaleString("en-US")} MiB free${gpu.live ? "" : " at the last check"}. ${gpu.name}`}
-          </Note>
-        </Tile>
-        <Tile title="Host RAM">
-          <Big>{telemetry?.ramTotalMib ? `${gigabytes(telemetry.ramUsedMib)} / ${gigabytes(telemetry.ramTotalMib)}` : "–"}</Big>
-          <Meter label="RAM in use" used={telemetry?.ramUsedMib ?? 0} total={telemetry?.ramTotalMib ?? 0} />
-          <Note>{telemetry?.ramTotalMib ? `${(telemetry.ramTotalMib - telemetry.ramUsedMib).toLocaleString("en-US")} MiB free` : "Reading…"}</Note>
-        </Tile>
-      </div>
+      {known && !ready && (
+        <Section title="Set up LocalForge" hint="Do these from top to bottom. The green button is always the next one.">
+          <Step
+            number={1}
+            done={hasEngines}
+            title="Install the engines"
+            hint={`The programs that run the models, ${diskSize((engines ?? []).filter((engine) => !engine.path).reduce((sum, engine) => sum + engine.size, 0))} at most.`}
+            below={job && !hasEngines ? <Progress job={job} label="Installing the engines" /> : undefined}
+          >
+            {job?.state === "running" ? (
+              <StopButton onClick={() => downloads.stop(ENGINES)} />
+            ) : (
+              <button type="button" className={look(1)} onClick={() => void installEngines(false)}>
+                <Download />
+                {job ? "Try again" : "Install"}
+              </button>
+            )}
+          </Step>
+          <Step number={2} done={chosen} title="Get a model" hint="The AI that does the work. The first in the list suits your computer best.">
+            <button type="button" className={look(2)} onClick={() => onOpen(overview?.installed.length ? "models" : "get")}>
+              <Download />
+              {overview?.installed.length ? "Choose a model" : "Get models"}
+            </button>
+          </Step>
+          <Step number={3} done={hasApp && connected} title={hasApp ? "Connect OpenCode" : "Install OpenCode"} hint="The free app where you type what you want.">
+            {hasApp ? (
+              <button type="button" className={look(3)} disabled={working !== null} onClick={() => void act("connect", connect)}>
+                <Link />
+                {working === "connect" ? "Connecting…" : "Connect"}
+              </button>
+            ) : (
+              <>
+                <button type="button" className="btn" disabled={working !== null} onClick={() => void refreshInfo()}>
+                  Check again
+                </button>
+                <button type="button" className={look(3)} disabled={working !== null} onClick={() => void act("app", api.installOpencode, "OpenCode is installed.").then(refreshInfo)}>
+                  <Download />
+                  {working === "app" ? "Installing…" : "Install"}
+                </button>
+              </>
+            )}
+          </Step>
+        </Section>
+      )}
 
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <h2 className="heading">Quick actions</h2>
-        <button type="button" className="btn" onClick={() => setDoctor(true)}>
-          <Stethoscope />
-          Run Doctor
-        </button>
-      </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Bench role="builder" enabled={running} busy={benching} setBusy={setBenching} />
-        <Bench role="planner" enabled={running} busy={benching} setBusy={setBenching} />
-      </div>
-      {doctor && <Doctor onClose={() => setDoctor(false)} />}
-    </div>
+      {shown.length > 0 && (
+        <Section title={shown.length > 1 ? "Your models" : "Your model"}>
+          {shown.map(({ role, path, missing }) => {
+            const active = loaded && (single || telemetry.activeRole === role);
+            return (
+              <Row
+                key={role}
+                title={modelName(path)}
+                hint={
+                  missing ? (
+                    <span className="text-amber-300">The model file is missing. Choose another one.</span>
+                  ) : (
+                    `${single ? "Plans and builds" : ROLE_TITLES[role]}. ${active ? (telemetry.inflight ? "Answering now." : "Loaded and ready.") : running ? "Loads with your first message." : "Starts when LocalForge is on."}`
+                  )
+                }
+              >
+                <button type="button" className="btn" onClick={() => onOpen("models")}>
+                  <SlidersHorizontal />
+                  Change
+                </button>
+              </Row>
+            );
+          })}
+          {shown
+            .filter((card) => !card.missing)
+            .map(({ role, path }) => (
+              <SpeedTest key={role} role={role} path={path} title={single ? "Speed" : `Speed of the ${role}`} running={running} busy={testing} setBusy={setTesting} />
+            ))}
+        </Section>
+      )}
+
+      <Section title="Memory">
+        <Row title={gpu?.unified ? "Memory for models" : "Graphics card"} hint={gpu ? `${gpu.name}${telemetry?.vramHeld ? ". Image generation is using it now" : ""}` : "None found. Models run on the processor, which is slow."}>
+          <Meter label="Graphics memory in use" used={gpu?.usedMib ?? 0} total={gpu?.totalMib ?? 0} />
+        </Row>
+        <Row title="Computer" hint="When it is nearly full, models get slow. Close programs you do not need.">
+          <Meter label="Computer memory in use" used={telemetry?.ramUsedMib ?? 0} total={telemetry?.ramTotalMib ?? 0} />
+        </Row>
+        <Row title="Need the memory for a game?" hint="The model loads again with your next message.">
+          <button
+            type="button"
+            className="btn"
+            disabled={locked || !running}
+            onClick={() => void act("free", async () => void (await attempt(async () => undefined, await api.freeVram())))}
+          >
+            <MemoryStick />
+            {working === "free" ? "Unloading…" : "Unload model"}
+          </button>
+        </Row>
+      </Section>
+    </Page>
   );
 }

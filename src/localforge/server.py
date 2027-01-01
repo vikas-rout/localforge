@@ -140,7 +140,8 @@ def create_app(cfg: Config, supervisor: EngineSupervisor | None = None) -> FastA
     @app.get("/v1/models")
     async def models() -> dict[str, Any]:
         entries = [
-            {"id": role, "object": "model", "created": 0, "owned_by": "localforge",
+            {"id": role, "name": cfg.model_for(role).display_name or role, "object": "model", "created": 0,
+             "owned_by": "localforge",
              "context_window": cfg.model_for(role).max_context}
             for role in ROLES
         ]  # fmt: skip
@@ -181,6 +182,8 @@ def create_app(cfg: Config, supervisor: EngineSupervisor | None = None) -> FastA
         return JSONResponse(data)
 
     async def _forward(plan: LaunchPlan, body: dict[str, Any], *, stream: bool) -> httpx.Response:
+        # Planner and builder can share one loaded model, which knows only the name it was started with.
+        body = {**body, "model": plan.role}
         request = client.build_request("POST", f"{plan.base_url}/v1/chat/completions", json=body)
         try:
             reply = await client.send(request, stream=stream)

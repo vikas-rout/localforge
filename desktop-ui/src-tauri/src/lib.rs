@@ -5,6 +5,7 @@ mod daemon;
 mod opencode;
 mod tray;
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -104,6 +105,8 @@ struct AppInfo {
     config_exists: bool,
     opencode_config_path: String,
     opencode_config_exists: bool,
+    /// OpenCode has the LocalForge models.
+    opencode_connected: bool,
 }
 
 fn config_path(app: &AppHandle) -> PathBuf {
@@ -209,6 +212,7 @@ async fn app_info(app: AppHandle) -> Result<AppInfo, String> {
             config_exists: config.is_file(),
             opencode_config_path: shown(&opencode_config),
             opencode_config_exists: opencode_config.is_file(),
+            opencode_connected: fs::read_to_string(&opencode_config).is_ok_and(|text| text.contains("\"localforge\"")),
         })
     })
     .await
@@ -248,8 +252,71 @@ fn reveal_file(path: &Path) -> std::io::Result<()> {
 }
 
 #[tauri::command]
-async fn sync_opencode(app: AppHandle) -> Result<String, String> {
-    blocking(move || opencode::sync(&app.state::<SettingsStore>().get())).await
+async fn sync_opencode(app: AppHandle, refresh: bool) -> Result<String, String> {
+    blocking(move || opencode::sync(&app.state::<SettingsStore>().get(), refresh)).await
+}
+
+#[tauri::command]
+async fn engine_list(app: AppHandle) -> Result<Value, String> {
+    blocking(move || opencode::engines(&app.state::<SettingsStore>().get())).await
+}
+
+#[tauri::command]
+async fn install_engines(app: AppHandle, again: bool) -> Result<bool, String> {
+    blocking(move || {
+        let sender = app.clone();
+        let progress = move |step: Value| {
+            let _ = sender.emit("download", serde_json::json!({ "file": opencode::ENGINES, "step": step }));
+        };
+        // Windows cannot replace an engine that is running.
+        let running = again && daemon::is_ours(&app);
+        if running {
+            daemon::stop(&app)?;
+        }
+        let done = opencode::install_engines(&app.state::<SettingsStore>().get(), &app.state::<opencode::Downloads>(), again, progress);
+        if running {
+            daemon::start(&app)?;
+        }
+        done
+    })
+    .await
+}
+
+#[tauri::command]
+async fn install_opencode() -> Result<(), String> {
+    blocking(opencode::install_desktop).await
+}
+
+#[tauri::command]
+async fn model_overview(app: AppHandle) -> Result<Value, String> {
+    blocking(move || opencode::models(&app.state::<SettingsStore>().get(), &["list"])).await
+}
+
+#[tauri::command]
+async fn search_models(app: AppHandle, query: String) -> Result<Value, String> {
+    blocking(move || opencode::models(&app.state::<SettingsStore>().get(), &["search", query.trim().trim_start_matches('-')])).await
+}
+
+#[tauri::command]
+async fn model_files(app: AppHandle, repo: String) -> Result<Value, String> {
+    blocking(move || opencode::models(&app.state::<SettingsStore>().get(), &["files", repo.trim().trim_start_matches('-')])).await
+}
+
+#[tauri::command]
+async fn download_model(app: AppHandle, repo: String, file: String) -> Result<Option<String>, String> {
+    blocking(move || {
+        let (sender, name) = (app.clone(), file.clone());
+        let progress = move |step: Value| {
+            let _ = sender.emit("download", serde_json::json!({ "file": name, "step": step }));
+        };
+        opencode::download(&app.state::<SettingsStore>().get(), &app.state::<opencode::Downloads>(), &repo, &file, progress)
+    })
+    .await
+}
+
+#[tauri::command]
+fn cancel_download(app: AppHandle, file: String) {
+    app.state::<opencode::Downloads>().cancel(&file);
 }
 
 #[tauri::command]
@@ -284,6 +351,10 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let settings = config_io::load_settings(&path);
     app.manage(SettingsStore { path, value: Mutex::new(settings.clone()) });
     app.manage(Daemon::default());
+    if let Err(error) = config_io::adopt_config(&config_path(app), daemon::connected_program().as_deref()) {
+        eprintln!("{error}");
+    }
+    app.manage(opencode::Downloads::default());
 
     let autostart = app.autolaunch().is_enabled().unwrap_or(false);
     let has_tray = match tray::create(app, autostart) {
@@ -306,6 +377,13 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         daemon::poll_forever(&worker);
+    });
+    let worker = app.clone();
+    thread::spawn(move || {
+        // After an update OpenCode may still name the old program. Without a change this does nothing.
+        if let Err(error) = opencode::sync(&worker.state::<SettingsStore>().get(), true) {
+            eprintln!("{error}");
+        }
     });
     let worker = app.clone();
     thread::spawn(move || daemon::follow_engine_logs(&worker));
@@ -372,6 +450,14 @@ pub fn run() {
             app_info,
             reveal,
             sync_opencode,
+            engine_list,
+            install_engines,
+            install_opencode,
+            model_overview,
+            search_models,
+            model_files,
+            download_model,
+            cancel_download,
             run_doctor,
             run_bench,
             cancel_bench,
@@ -380,7 +466,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("the app could not start")
         .run(|app, event| match event {
-            RunEvent::Exit => daemon::kill_now(app),
+            RunEvent::Exit => {
+                app.state::<opencode::Downloads>().cancel_all();
+                daemon::kill_now(app)
+            }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => show_window(app),
             _ => {}

@@ -13,16 +13,19 @@ use serde_yaml_ng::{Mapping, Value};
 /// The backend refuses any other name under `models`.
 pub const ROLES: [&str; 2] = ["planner", "builder"];
 const ENGINES: [&str; 3] = ["auto", "basalt", "llama-server"];
+const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 const DEFAULT_RESERVE_MIB: u32 = 1024;
 const KEPT_BACKUPS: usize = 5;
 
 /// Built from the repository's `presets/` folder, so installed apps have them too.
-const PRESETS: [(&str, &str); 6] = [
+const PRESETS: [(&str, &str); 8] = [
     ("8gb-universal", include_str!("../../../presets/8gb-universal.yaml")),
     ("12gb-universal", include_str!("../../../presets/12gb-universal.yaml")),
     ("16gb-universal", include_str!("../../../presets/16gb-universal.yaml")),
     ("16gb-blackwell", include_str!("../../../presets/16gb-blackwell.yaml")),
     ("24gb-universal", include_str!("../../../presets/24gb-universal.yaml")),
+    ("macbook-neo", include_str!("../../../presets/macbook-neo.yaml")),
+    ("mac-mini", include_str!("../../../presets/mac-mini.yaml")),
     ("apple-silicon", include_str!("../../../presets/apple-silicon.yaml")),
 ];
 
@@ -110,6 +113,21 @@ pub fn find_config(settings: &Settings, localforge: Option<&Path>) -> PathBuf {
         .unwrap_or_else(|| config_home().join("localforge").join("localforge.yaml"))
 }
 
+/// The app used to run a `localforge` from another folder, with the config beside it. Now the app
+/// brings its own, so the settings move to the user's folder. The old file stays. Gives true if it copied.
+pub fn adopt_config(current: &Path, old_program: Option<&Path>) -> Result<bool, String> {
+    if current.exists() {
+        return Ok(false);
+    }
+    let folders = old_program.into_iter().flat_map(|program| program.ancestors().skip(1).take(2));
+    let Some(old) = folders.map(|dir| dir.join("localforge.yaml")).find(|path| path.is_file() && path != current) else {
+        return Ok(false);
+    };
+    let text = fs::read_to_string(&old).map_err(|e| format!("Cannot read {}: {e}", old.display()))?;
+    parse_root(&text)?;
+    write_atomic(current, &text).map(|()| true)
+}
+
 pub fn normalize_path(value: &str, windows: bool) -> String {
     let value = value.trim();
     if windows {
@@ -130,6 +148,20 @@ pub struct ModelForm {
     pub max_context: u32,
     pub is_moe: bool,
     pub temperature: f64,
+    /// Empty means the model's own default.
+    #[serde(default)]
+    pub reasoning_effort: String,
+    /// Shown in OpenCode. Empty means a name made from the file name.
+    #[serde(default)]
+    pub name: String,
+    /// The extra file with which a model can look at pictures.
+    #[serde(default)]
+    pub mmproj: String,
+    /// Most thinking tokens in one answer. 0 means no limit.
+    #[serde(default)]
+    pub thinking_budget: u32,
+    #[serde(default)]
+    pub extra_args: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -138,7 +170,98 @@ pub struct ConfigForm {
     pub basalt_binary: String,
     pub llama_binary: String,
     pub min_reserve_mib: u32,
+    /// Empty means "the folder of the current models".
+    #[serde(default)]
+    pub models_dir: String,
     pub models: BTreeMap<String, ModelForm>,
+    /// The settings in `ADVANCED`, by their dotted name.
+    #[serde(default)]
+    pub advanced: BTreeMap<String, serde_json::Value>,
+}
+
+/// How a setting in `ADVANCED` is checked.
+enum Kind {
+    Whole(u64, u64),
+    /// Like `Whole`, and empty is allowed.
+    Optional(u64, u64),
+    Seconds,
+    Text,
+    Path,
+    Lines,
+    Names,
+}
+
+/// Every other setting of the backend, with its default. They are only written when they differ.
+const ADVANCED: [(&str, &str, Kind, &str); 14] = [
+    ("server", "host", Kind::Text, "\"127.0.0.1\""),
+    ("server", "port", Kind::Whole(1, 65535), "8080"),
+    ("basalt", "port", Kind::Whole(1, 65535), "8081"),
+    ("llama_server", "port", Kind::Whole(1, 65535), "8082"),
+    ("llama_server", "extra_args", Kind::Lines, "[]"),
+    ("hardware", "vram_total_mib", Kind::Optional(1, 1 << 24), "null"),
+    ("studio", "comfyui_url", Kind::Text, "\"http://127.0.0.1:8188\""),
+    ("studio", "image_workflow", Kind::Path, "null"),
+    ("studio", "video_workflow", Kind::Path, "null"),
+    ("studio", "timeout_sec", Kind::Whole(1, 86400), "1800"),
+    ("studio", "poll_interval_sec", Kind::Seconds, "1.0"),
+    ("studio", "variables", Kind::Names, "{}"),
+    ("", "startup_timeout_sec", Kind::Whole(1, 86400), "600"),
+    ("", "loop_threshold", Kind::Whole(2, 100), "2"),
+];
+
+fn advanced_name(section: &str, key: &str) -> String {
+    if section.is_empty() { key.to_string() } else { format!("{section}.{key}") }
+}
+
+fn advanced_from_root(root: &Value) -> BTreeMap<String, serde_json::Value> {
+    ADVANCED
+        .iter()
+        .map(|(section, key, _, default)| {
+            let block = if section.is_empty() { Some(root) } else { root.get(*section) };
+            let value = block.and_then(|b| b.get(*key)).and_then(|v| serde_json::to_value(v).ok()).filter(|v| !v.is_null());
+            (advanced_name(section, key), value.unwrap_or_else(|| serde_json::from_str(default).unwrap_or_default()))
+        })
+        .collect()
+}
+
+fn apply_advanced(root: &mut Mapping, values: &BTreeMap<String, serde_json::Value>) -> Result<(), String> {
+    use serde_json::Value as Json;
+    for (section_name, key, kind, default) in &ADVANCED {
+        let name = advanced_name(section_name, key);
+        let Some(value) = values.get(&name) else { continue };
+        let default: Json = serde_json::from_str(default).unwrap_or_default();
+        let empty = value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty());
+        let mut value = if empty { default.clone() } else { value.clone() };
+        let fits = |low: &u64, high: &u64| value.as_u64().is_some_and(|n| (*low..=*high).contains(&n));
+        let good = match kind {
+            Kind::Whole(low, high) => fits(low, high),
+            Kind::Optional(low, high) => value.is_null() || fits(low, high),
+            Kind::Seconds => value.as_f64().is_some_and(|n| n > 0.0),
+            Kind::Text | Kind::Path => value.is_string() || value.is_null(),
+            Kind::Lines => value.as_array().is_some_and(|list| list.iter().all(Json::is_string)),
+            Kind::Names => value.as_object().is_some_and(|map| map.values().all(|v| v.is_string() || v.is_number())),
+        };
+        if !good {
+            return Err(format!("The value of {name} cannot be used."));
+        }
+        if let Some(text) = value.as_str().map(str::trim) {
+            value = Json::from(if matches!(kind, Kind::Path) { normalize_path(text, cfg!(windows)) } else { text.to_string() });
+        }
+        let block = if section_name.is_empty() { Some(&*root) } else { root.get(*section_name).and_then(Value::as_mapping) };
+        let present = block.is_some_and(|b| b.contains_key(*key));
+        // 1 and 1.0 are the same number.
+        let same = value == default || (value.as_f64().is_some() && value.as_f64() == default.as_f64());
+        if same && !present {
+            continue;
+        }
+        let target = if section_name.is_empty() { &mut *root } else { section(root, section_name)? };
+        if same {
+            target.remove(*key);
+        } else {
+            target.insert(Value::from(*key), serde_yaml_ng::to_value(&value).map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -187,6 +310,15 @@ pub fn form_from_root(root: &Value) -> ConfigForm {
                 max_context: number_at(some, "max_context").unwrap_or(if planner { 65536 } else { 131072 }),
                 is_moe: model.get("is_moe").and_then(Value::as_bool).unwrap_or(false),
                 temperature: model.get("temperature").and_then(Value::as_f64).unwrap_or(0.6),
+                reasoning_effort: text_at(some, "reasoning_effort").unwrap_or_default(),
+                name: text_at(some, "name").unwrap_or_default(),
+                mmproj: text_at(some, "mmproj").unwrap_or_default(),
+                thinking_budget: number_at(some, "thinking_budget").unwrap_or(0),
+                extra_args: model
+                    .get("extra_args")
+                    .and_then(Value::as_sequence)
+                    .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default(),
             },
         );
     }
@@ -194,7 +326,9 @@ pub fn form_from_root(root: &Value) -> ConfigForm {
         basalt_binary: text_at(root.get("basalt"), "binary").unwrap_or_else(|| "basalt".into()),
         llama_binary: text_at(root.get("llama_server"), "binary").unwrap_or_else(|| "llama-server".into()),
         min_reserve_mib: number_at(root.get("hardware"), "min_reserve_mib").unwrap_or(DEFAULT_RESERVE_MIB),
+        models_dir: text_at(Some(root), "models_dir").unwrap_or_default(),
         models,
+        advanced: advanced_from_root(root),
     }
 }
 
@@ -212,6 +346,12 @@ fn validate(form: &ConfigForm) -> Result<(), String> {
         }
         if model.max_context < 1024 {
             return Err(format!("{role}: the context must be at least 1024."));
+        }
+        if !model.reasoning_effort.is_empty() && !EFFORTS.contains(&model.reasoning_effort.as_str()) {
+            return Err(format!("{role}: unknown thinking level \"{}\".", model.reasoning_effort));
+        }
+        if model.thinking_budget != 0 && model.thinking_budget < 256 {
+            return Err(format!("{role}: the thinking limit must be at least 256 tokens, or empty."));
         }
         if !(0.0..=2.0).contains(&model.temperature) {
             return Err(format!("{role}: the temperature must be between 0 and 2."));
@@ -260,6 +400,15 @@ pub fn apply_form(root: &mut Value, form: &ConfigForm) -> Result<(), String> {
         Value::from(DEFAULT_RESERVE_MIB),
     )?;
 
+    apply_advanced(root, &form.advanced)?;
+
+    let folder = normalize_path(&form.models_dir, cfg!(windows));
+    if folder.is_empty() {
+        root.remove("models_dir");
+    } else {
+        root.insert(Value::from("models_dir"), Value::from(folder));
+    }
+
     let models = section(root, "models")?;
     for role in ROLES {
         let Some(model) = form.models.get(role) else {
@@ -268,7 +417,7 @@ pub fn apply_form(root: &mut Value, form: &ConfigForm) -> Result<(), String> {
         };
         let entry = section(models, role)?;
         entry.insert(Value::from("engine"), Value::from(model.engine.as_str()));
-        for (key, path) in [("path", &model.path), ("fallback_path", &model.fallback_path)] {
+        for (key, path) in [("path", &model.path), ("fallback_path", &model.fallback_path), ("mmproj", &model.mmproj)] {
             let path = normalize_path(path, cfg!(windows));
             if path.is_empty() {
                 entry.remove(key);
@@ -279,6 +428,20 @@ pub fn apply_form(root: &mut Value, form: &ConfigForm) -> Result<(), String> {
         entry.insert(Value::from("max_context"), Value::from(model.max_context));
         entry.insert(Value::from("is_moe"), Value::from(model.is_moe));
         entry.insert(Value::from("temperature"), Value::from(model.temperature));
+        let name = model.name.trim();
+        let arguments: Vec<&str> = model.extra_args.iter().map(|text| text.trim()).filter(|text| !text.is_empty()).collect();
+        let optional = [
+            ("reasoning_effort", (!model.reasoning_effort.is_empty()).then(|| Value::from(model.reasoning_effort.as_str()))),
+            ("name", (!name.is_empty()).then(|| Value::from(name))),
+            ("thinking_budget", (model.thinking_budget != 0).then(|| Value::from(model.thinking_budget))),
+            ("extra_args", (!arguments.is_empty()).then(|| Value::from(arguments))),
+        ];
+        for (key, value) in optional {
+            match value {
+                Some(value) => entry.insert(Value::from(key), value),
+                None => entry.remove(key),
+            };
+        }
     }
     Ok(())
 }
@@ -421,6 +584,30 @@ mod tests {
     }
 
     #[test]
+    fn settings_of_an_earlier_program_are_kept() {
+        let dir = scratch("adopt");
+        fs::create_dir_all(dir.join("old/dist")).unwrap();
+        fs::write(dir.join("old/localforge.yaml"), SAMPLE).unwrap();
+        let (target, program) = (dir.join("new/localforge.yaml"), dir.join("old/dist/localforge.exe"));
+        assert!(!adopt_config(&target, None).unwrap());
+        assert!(adopt_config(&target, Some(&program)).unwrap());
+        assert_eq!(fs::read_to_string(&target).unwrap(), SAMPLE);
+        fs::write(&target, "models: {}\n").unwrap();
+        assert!(!adopt_config(&target, Some(&program)).unwrap(), "never replaces newer settings");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn wrong_advanced_values_are_refused() {
+        let mut root = parse_root(SAMPLE).unwrap();
+        for (name, value) in [("server.port", serde_json::json!(70000)), ("loop_threshold", serde_json::json!("x"))] {
+            let mut form = form_from_root(&root);
+            form.advanced.insert(name.into(), value);
+            assert!(apply_form(&mut root, &form).unwrap_err().contains(name));
+        }
+    }
+
+    #[test]
     fn saving_keeps_unknown_settings_header_and_backup() {
         let dir = scratch("save");
         let path = dir.join("localforge.yaml");
@@ -429,6 +616,14 @@ mod tests {
 
         let mut form = form_from_root(&parse_root(SAMPLE).unwrap());
         form.models.get_mut("planner").unwrap().temperature = 0.5;
+        form.models.get_mut("planner").unwrap().reasoning_effort = "high".into();
+        form.models_dir = "/big/models".into();
+        form.models.get_mut("planner").unwrap().name = "Thinker".into();
+        form.models.get_mut("planner").unwrap().extra_args = vec!["--threads".into(), "8".into()];
+        assert_eq!(form.models["planner"].mmproj, "C:/m/v.gguf");
+        assert_eq!(form.advanced["server.port"], 9000);
+        form.advanced.insert("loop_threshold".into(), 4.into());
+        form.advanced.insert("studio.comfyui_url".into(), "".into());
         form.llama_binary = "/opt/llama/llama-server".into();
         save_form(&path, &form).unwrap();
 
@@ -439,6 +634,9 @@ mod tests {
         assert_eq!(root["models"]["planner"]["mmproj"], Value::from("C:/m/v.gguf"));
         assert_eq!(root["studio"]["variables"]["CHECKPOINT"], Value::from("a.safetensors"));
         assert!(root.get("basalt").is_none(), "defaults are not written");
+        assert!(root["studio"].get("comfyui_url").is_none(), "an empty box means the default");
+        assert_eq!(root["loop_threshold"], Value::from(4));
+        form.advanced.insert("studio.comfyui_url".into(), "http://127.0.0.1:8188".into());
         assert_eq!(form_from_root(&root), form);
 
         assert_eq!(fs::read_to_string(dir.join("localforge.yaml.bak")).unwrap(), "mine");
@@ -470,7 +668,7 @@ mod tests {
     #[test]
     fn presets_paths_and_urls() {
         let presets = list_presets();
-        assert!(presets.len() >= 6);
+        assert!(presets.len() >= 8);
         assert!(presets.iter().all(|p| p.form.models.len() == 2 && !p.description.is_empty()));
         assert_eq!(normalize_path(" C:\\AI\\m.gguf ", true), "C:/AI/m.gguf");
         assert_eq!(normalize_path("/a\\b", false), "/a\\b");

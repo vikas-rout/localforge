@@ -30,7 +30,9 @@ The router also moves `<think>` blocks into `reasoning_content` and repairs trai
 | NVIDIA with CUDA, AMD with ROCm or Vulkan, 16 GB | `llama-server` | `16gb-universal` |
 | Any GPU with 12 GB | `llama-server` | `12gb-universal` |
 | Any GPU with 8 GB, Intel with SYCL or Vulkan, CPU only | `llama-server` | `8gb-universal` |
-| Apple Silicon, 16-64 GB+ unified memory | `llama-server` with Metal | `apple-silicon` |
+| Mac with 24 GB+ unified memory | `llama-server` with Metal | `apple-silicon` |
+| Mac mini base model, or any Mac with 16 GB | `llama-server` with Metal | `mac-mini` |
+| MacBook Neo, or any Mac with 8 GB | `llama-server` with Metal | `macbook-neo` |
 
 `localforge doctor` shows what was detected and which preset fits. If Basalt is missing, unsupported or fails to start, the builder falls back to `llama-server` with its `fallback_path` GGUF.
 
@@ -47,19 +49,41 @@ The router also moves `<think>` blocks into `reasoning_content` and repairs trai
 
 ## Quickstart
 
-You need [llama.cpp](https://github.com/ggml-org/llama.cpp) (a current `llama-server`), a GGUF model for each role, and OpenCode. [ComfyUI](https://github.com/comfyanonymous/ComfyUI) and [Basalt](https://github.com/jesdga95/basalt) are optional.
+### With the app
 
-### Windows, without Python
+1. Get the installer for your system from the [latest release](https://github.com/vikas-rout/localforge/releases/latest) and run it. It contains LocalForge. On Windows it also downloads the engines that suit your computer while it installs; on macOS and Linux, press *Install* on the *Home* page.
+2. Follow the steps on the *Home* page: get a model, connect OpenCode.
 
-1. Download `localforge.exe` and `setup_localforge.ps1` from the [latest release](https://github.com/vikas-rout/localforge/releases/latest) into one folder. The executable is not code-signed, so Windows may ask for confirmation.
-2. Run the setup. It picks a preset, checks the runtimes and connects OpenCode (an existing config is backed up and merged):
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\setup_localforge.ps1
-   ```
-3. Set your model paths in `~\.config\localforge\localforge.yaml`, then start the router:
-   ```powershell
-   .\localforge.exe serve
-   ```
+You need no Python, no CUDA toolkit and no manual downloads. An NVIDIA card needs its normal driver, version 580 or newer.
+
+### Without the app
+
+Put `localforge.exe` from the [latest release](https://github.com/vikas-rout/localforge/releases/latest) in a folder (or install from source, below) and run:
+
+```powershell
+.\localforge.exe setup     # engines, a model and OpenCode; asks before the model download
+.\localforge.exe serve
+```
+
+`setup --yes` asks nothing, `setup --engines` installs only the engines, `setup --model none` leaves the model to you. Everything the app can change is also a command:
+
+```powershell
+.\localforge.exe models                                        # what is here and what fits
+.\localforge.exe use Ornith-1.5-9B-Q4_K_M.gguf                 # choose a model
+.\localforge.exe config set models.builder.name "My coder"     # rename it in OpenCode
+.\localforge.exe config show                                   # all settings
+```
+
+### What setup installs
+
+| Computer | Engines |
+|---|---|
+| NVIDIA with compute capability 12.0 (x64) | Basalt and llama.cpp for CUDA 13, about 760 MB |
+| Other NVIDIA cards | llama.cpp for CUDA 13 or 12, or Vulkan for old cards and drivers |
+| AMD, Intel, or no graphics card | llama.cpp for Vulkan, about 30 MB |
+| Apple Silicon | llama.cpp for Metal, about 18 MB |
+
+Files come from the GitHub releases of [llama.cpp](https://github.com/ggml-org/llama.cpp), [Basalt](https://github.com/jesdga95/basalt) and [uv](https://github.com/astral-sh/uv), with pinned versions and checksums. uv then fetches the Python that Basalt needs. All of it goes into `~/.localforge/engines`. Engines you already have on `PATH` are used and not replaced. [ComfyUI](https://github.com/comfyanonymous/ComfyUI) is optional and not installed.
 
 ### From source (Windows, Linux, macOS)
 
@@ -77,19 +101,20 @@ In OpenCode, use the **plan** agent to write `BLUEPRINT.md`, then switch to **bu
 
 ## Desktop Control Center (Windows / macOS / Linux)
 
-`desktop-ui/` is a small [Tauri](https://tauri.app) app that runs LocalForge from the system tray (menu bar on macOS). It starts and stops the server, shows VRAM, RAM and the loaded model, edits `localforge.yaml`, streams the logs, runs benchmarks and `doctor`, and can start silently at login. It uses the web view of the operating system, so it takes no VRAM for a bundled browser.
+`desktop-ui/` is a small [Tauri](https://tauri.app) app that runs LocalForge from the system tray (menu bar on macOS). It starts and stops the server, shows VRAM, RAM and the loaded model, has every setting of `localforge.yaml`, finds and downloads models from Hugging Face, streams the logs, runs benchmarks and `doctor`, and can start silently at login. It uses the web view of the operating system, so it takes no VRAM for a bundled browser.
 
-The app controls the `localforge` program and does not contain it. It finds `localforge` next to itself, in this checkout or on `PATH`, or you choose it under *Models & Config*.
+The installers contain the `localforge` program. A development build finds it in this checkout or on `PATH`, or you choose it in *Settings*, *For experts*.
+
+**First use.** *Home* shows the steps with a button for each: install the engines, get a model, connect OpenCode. In OpenCode the models have their real names, such as *Muse Glimmer 1.5 30B (builder)*; rename them under *My models*. A change reaches an open OpenCode at once, through its own `opencode reload`. *Get models* lists what fits this computer and downloads it; a stopped download continues where it was, and each file is checked against its checksum.
 
 **Installers.** Every `v*` tag runs [`release-desktop.yml`](.github/workflows/release-desktop.yml), which builds `.msi`, `.exe`, `.dmg`, `.AppImage` and `.deb` files and publishes them in one GitHub release. They are not signed with a paid certificate, so Windows and macOS ask for confirmation. The tag must match the version in `desktop-ui/package.json`.
 
 **Local build.** You need Node.js 22 or later, [Rust](https://rustup.rs) and the [Tauri system packages](https://tauri.app/start/prerequisites/) (on Windows, the Visual Studio C++ build tools):
 
 ```bash
-cd desktop-ui
-npm install
-npm run tauri build     # installers go to src-tauri/target/release/bundle
-npm run tauri dev       # or run it with live reload
+cd desktop-ui && npm install && cd ..
+.venv/Scripts/python scripts/build_desktop.py   # the installers, with localforge inside (.venv/bin/python on macOS and Linux)
+cd desktop-ui && npm run tauri dev              # or run the app with live reload
 ```
 
 ## Commands
@@ -98,7 +123,11 @@ npm run tauri dev       # or run it with live reload
 |---|---|
 | `localforge serve` | Run the router on `http://127.0.0.1:8080/v1` |
 | `localforge mcp` | Run the MCP server for the current folder (OpenCode starts this) |
-| `localforge init-opencode [--dry-run] [--exe-path PATH]` | Connect OpenCode |
+| `localforge setup [--yes] [--engines] [--model FILE\|none]` | Install the engines, get a model and connect OpenCode |
+| `localforge use MODEL [--role planner\|builder]` | Choose the model that does the work |
+| `localforge config [show\|get KEY\|set KEY VALUE\|unset KEY]` | Show or change any setting |
+| `localforge init-opencode [--dry-run] [--exe-path PATH] [--refresh]` | Connect OpenCode. `--refresh` only updates the model names and limits. A running OpenCode loads the change |
+| `localforge models [search TEXT\|files REPO\|download REPO FILE]` | List local and recommended models, or get one from Hugging Face |
 | `localforge doctor [--json] [--write-config PATH] [--preset NAME]` | Inspect the machine, or create a config from a preset |
 | `localforge bench [--model planner\|builder]` | Measure first-token time and speed of the running router |
 | `localforge undo [--force]` | Revert the newest `hashline_edit` |
@@ -111,6 +140,8 @@ Settings are read from `./localforge.yaml`, then `~/.config/localforge/localforg
 **Image and video.** The bundled ComfyUI workflows use placeholders such as `%CHECKPOINT%`; set their values under `studio.variables`. You can also point `studio.image_workflow` or `studio.video_workflow` at your own workflow saved with *Export (API)*.
 
 **Outlines.** `ast_map` has a built-in parser and also uses tree-sitter grammars that are already on disk. Set `LOCALFORGE_FETCH_GRAMMARS=1` to let it download missing ones.
+
+**One model for both roles.** When `planner` and `builder` name the same file, it stays loaded and switching is instant. `reasoning_effort` (`low` to `xhigh`) and `thinking_budget` limit how long a model thinks.
 
 **Logs.** Engine output is in `~/.localforge/logs/`.
 

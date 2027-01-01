@@ -1,10 +1,10 @@
 import type { ServerState } from "../lib/api";
 
 const LOOKS: Record<ServerState, { text: string; dot: string }> = {
-  running: { text: "Running", dot: "bg-emerald-400" },
+  running: { text: "LocalForge is on", dot: "bg-emerald-400" },
   starting: { text: "Starting…", dot: "bg-amber-400 animate-pulse" },
   stopping: { text: "Stopping…", dot: "bg-amber-400 animate-pulse" },
-  stopped: { text: "Stopped", dot: "bg-zinc-500" },
+  stopped: { text: "LocalForge is off", dot: "bg-zinc-500" },
   failed: { text: "Stopped with a problem", dot: "bg-rose-400" },
 };
 

@@ -15,6 +15,11 @@ from localforge.hardware import HardwareProfile, probe
 MIB = 1024 * 1024
 
 
+@pytest.fixture(autouse=True)
+def _no_real_opencode(monkeypatch):
+    monkeypatch.setattr("localforge.manage.reload_opencode", lambda: "OpenCode was not touched.")
+
+
 def nvidia(total: int, used: int, cap: float) -> dict[str, str]:
     return {"nvidia-smi": f"Test GPU, {total}, {used}, {total - used}, {cap}\n"}
 
@@ -57,6 +62,7 @@ def isolated_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.
                  "LOCALFORGE_HOST", "LOCALFORGE_PORT", "LOCALFORGE_LLAMA_SERVER", "LOCALFORGE_BASALT",
                  "LOCALFORGE_COMFYUI_URL"):  # fmt: skip
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(home)  # ./localforge.yaml of the checkout counts as real settings
     return home
 
 

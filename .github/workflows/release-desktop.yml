@@ -45,8 +45,8 @@ jobs:
             args: ""
             bundles: desktop-ui/src-tauri/target/release/bundle
           - os: macos-latest
-            args: --target universal-apple-darwin
-            bundles: desktop-ui/src-tauri/target/universal-apple-darwin/release/bundle
+            args: ""
+            bundles: desktop-ui/src-tauri/target/release/bundle
           - os: ubuntu-latest
             args: ""
             bundles: desktop-ui/src-tauri/target/release/bundle
@@ -68,9 +68,13 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-      - name: Add both Mac processors
-        if: runner.os == 'macOS'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      # The app contains the localforge program, so users need no Python.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install the Python parts
+        working-directory: .
+        run: python -m pip install --quiet -e ".[dev]"
       - name: Install Linux libraries
         if: runner.os == 'Linux'
         run: |
@@ -82,7 +86,8 @@ jobs:
       - name: Test
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Build installers
-        run: npm run tauri -- build ${{ matrix.args }}
+        working-directory: .
+        run: python scripts/build_desktop.py ${{ matrix.args }}
       - name: Keep the installers
         uses: actions/upload-artifact@v7
         with:

@@ -1,25 +1,27 @@
-import { Gauge, ScrollText, Settings2, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import { Box, CircleHelp, Download, House, Settings2, type LucideIcon } from "lucide-react";
 
 import type { ServerState } from "../lib/api";
 import StatusBadge from "./StatusBadge";
 
-export type Tab = "dashboard" | "models" | "logs" | "settings";
+export type Tab = "home" | "models" | "get" | "help" | "settings";
 
 const TABS: { id: Tab; label: string; icon: LucideIcon }[] = [
-  { id: "dashboard", label: "Dashboard", icon: Gauge },
-  { id: "models", label: "Models & Config", icon: SlidersHorizontal },
-  { id: "logs", label: "Live Logs", icon: ScrollText },
+  { id: "home", label: "Home", icon: House },
+  { id: "models", label: "My models", icon: Box },
+  { id: "get", label: "Get models", icon: Download },
   { id: "settings", label: "Settings", icon: Settings2 },
+  { id: "help", label: "Help", icon: CircleHelp },
 ];
 
 interface Props {
   tab: Tab;
   state: ServerState;
-  unsaved: boolean;
+  /** Progress of the downloads, or null when there are none. */
+  downloading: number | null;
   onSelect: (tab: Tab) => void;
 }
 
-export default function Sidebar({ tab, state, unsaved, onSelect }: Props) {
+export default function Sidebar({ tab, state, downloading, onSelect }: Props) {
   return (
     <aside className="flex w-48 shrink-0 max-sm:w-15 flex-col border-r border-line p-3">
       <div className="flex h-10 items-center gap-2.5 px-2 font-semibold">
@@ -43,7 +45,9 @@ export default function Sidebar({ tab, state, unsaved, onSelect }: Props) {
           >
             <Icon className="size-4 shrink-0" aria-hidden />
             <span className="max-sm:sr-only">{label}</span>
-            {id === "models" && unsaved && <span title="Changes not saved" className="absolute top-1.5 left-6 size-2 rounded-full bg-amber-400" />}
+            {id === "get" && downloading !== null && (
+              <span className="ml-auto text-xs text-emerald-300 tabular-nums max-sm:absolute max-sm:inset-x-0 max-sm:-bottom-1 max-sm:text-center">{downloading}%</span>
+            )}
           </button>
         ))}
       </nav>

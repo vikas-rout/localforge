@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -44,6 +45,28 @@ def user_config_path() -> Path:
 def state_dir() -> Path:
     """Per-user runtime files: engine logs and generated engine configs."""
     return Path.home() / ".localforge"
+
+
+def engines_dir() -> Path:
+    """Engines that LocalForge installed itself."""
+    return state_dir() / "engines"
+
+
+def managed_binary(name: str) -> Path | None:
+    """The program of an engine that ``localforge setup`` finished installing."""
+    for marker in sorted(engines_dir().glob(f"{name}-*/ready.txt"), reverse=True):
+        path = marker.parent / marker.read_text(encoding="utf-8").strip()
+        if path.is_file():
+            return path
+    return None
+
+
+def find_binary(name: str) -> str | None:
+    """A full path, else the engine that LocalForge installed, else the one in PATH."""
+    if os.path.isfile(name):
+        return str(Path(name).resolve())
+    managed = managed_binary(name) if name in ("basalt", "llama-server") else None
+    return str(managed) if managed else shutil.which(name)
 
 
 def self_command(*args: str) -> list[str]:

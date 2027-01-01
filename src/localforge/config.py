@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -22,6 +23,20 @@ class ConfigError(Exception):
 def expand(value: str) -> str:
     """Expand ``~``, ``$VAR``, ``${VAR}`` and (on Windows) ``%VAR%``."""
     return os.path.expanduser(os.path.expandvars(value))
+
+
+# Where the description of the compression starts in a model file name.
+_QUANT = re.compile(r"^(UD|NVFP4|MXFP\d|STQ|I?Q\d.*|TQ\d.*|BF16|F16|FP8|F32|QUASAR|Instruct|it|GGUF|\d{4})$", re.I)
+
+
+def model_name(path: str | None) -> str | None:
+    """A readable name from a model file: ``Qwen4-35B-A3B-NVFP4.basalt`` gives ``Qwen4 35B A3B``."""
+    if not path:
+        return None
+    stem = re.sub(r"\.(gguf|basalt)$", "", re.split(r"[\\/]", path)[-1], flags=re.I)
+    words = [w for w in re.sub(r"-\d{5}-of-\d{5}$", "", stem).split("-") if w]
+    end = next((i for i, word in enumerate(words) if i and _QUANT.match(word)), len(words))
+    return " ".join(words[:end]) or stem
 
 
 class _Model(BaseModel):
@@ -56,12 +71,22 @@ class ModelConfig(_Model):
     max_context: int = Field(131072, ge=1024)
     is_moe: bool = False
     temperature: float = Field(0.6, ge=0, le=2)
+    # Shown in OpenCode and the desktop app. Empty: made from the file name.
+    name: str | None = None
+    # How long the model thinks before it answers. Empty: the model's own default.
+    reasoning_effort: Literal["low", "medium", "high", "xhigh"] | None = None
+    # Most thinking tokens in one answer. Empty: no limit beyond the answer's own.
+    thinking_budget: int | None = Field(None, ge=256)
     extra_args: list[str] = Field(default_factory=list)
 
     @field_validator("path", "fallback_path", "mmproj")
     @classmethod
     def _expand_paths(cls, value: str | None) -> str | None:
         return expand(value) if value else None
+
+    @property
+    def display_name(self) -> str | None:
+        return self.name or model_name(self.path or self.fallback_path)
 
 
 class ModelsConfig(_Model):
@@ -99,9 +124,43 @@ class Config(_Model):
     studio: StudioConfig = Field(default_factory=StudioConfig)
     startup_timeout_sec: float = Field(600, gt=0)
     loop_threshold: int = Field(2, ge=2)
+    # Folder for downloaded models. Empty: where the current models are, else ~/models.
+    models_dir: str | None = None
+
+    @field_validator("models_dir")
+    @classmethod
+    def _expand_models_dir(cls, value: str | None) -> str | None:
+        return expand(value) if value else None
 
     def model_for(self, role: Role) -> ModelConfig:
         return getattr(self.models, role)
+
+    def roles_sharing(self, role: Role) -> list[Role]:
+        """The roles that run the same model with the same engine settings, so no reload is needed between them."""
+
+        def engine_settings(name: Role) -> dict[str, Any]:
+            return self.model_for(name).model_dump(exclude={"name", "temperature", "max_context"})
+
+        return [other for other in ROLES if engine_settings(other) == engine_settings(role)]
+
+    def title_for(self, role: Role) -> str | None:
+        """The model name in OpenCode. Both roles may run one model, so the role is added where names repeat."""
+        own = self.model_for(role).name
+        others = [self.model_for(other).display_name for other in ROLES if other != role]
+        if own and own not in others:
+            return own
+        name = self.model_for(role).display_name
+        return f"{name} ({role})" if name else None
+
+    @property
+    def download_dir(self) -> Path:
+        if self.models_dir:
+            return Path(self.models_dir)
+        for role in reversed(ROLES):
+            path = self.model_for(role).path
+            if path and Path(path).parent.is_dir():
+                return Path(path).parent
+        return Path.home() / "models"
 
     @property
     def router_url(self) -> str:

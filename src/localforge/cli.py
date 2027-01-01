@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from localforge import __version__
-from localforge.config import Config, ConfigError, find_config, load_config
+from localforge.config import Config, ConfigError, Role, find_config, load_config
 from localforge.paths import is_frozen, opencode_config_path, presets_dir, self_command, templates_dir, user_config_path
 
 # -- init-opencode ------------------------------------------------------------------------------
@@ -41,10 +41,48 @@ def parse_jsonc(text: str) -> Any:
     return json.loads(plain)
 
 
-def render_opencode(command: list[str], router_url: str) -> str:
+def render_opencode(command: list[str], cfg: Config) -> str:
     text = (templates_dir() / "opencode.jsonc.template").read_text(encoding="utf-8")
-    text = text.replace('["localforge", "mcp"]', json.dumps(command, ensure_ascii=False))
-    return text.replace("http://127.0.0.1:8080", router_url)
+    planner, builder = cfg.model_for("planner"), cfg.model_for("builder")
+
+    def title(role: Role) -> str:
+        return json.dumps(cfg.title_for(role) or f"LocalForge {role.capitalize()}", ensure_ascii=False)
+
+    values = {
+        '["localforge", "mcp"]': json.dumps(command, ensure_ascii=False),
+        "http://127.0.0.1:8080": cfg.router_url,
+        '"LocalForge Planner"': title("planner"),
+        '"LocalForge Builder"': title("builder"),
+    }
+    if planner.path:  # without a model, the template has the better values
+        values['"context": 65536'] = f'"context": {planner.max_context}'
+        values['"temperature": 0.3'] = f'"temperature": {planner.temperature:g}'
+    if builder.path:
+        values['"context": 131072'] = f'"context": {builder.max_context}'
+        values['"temperature": 0.6'] = f'"temperature": {builder.temperature:g}'
+    # One pass, so a new value is never replaced again.
+    return re.sub("|".join(map(re.escape, values)), lambda m: values[m.group()], text)
+
+
+def refresh_opencode(existing: dict[str, Any], ours: dict[str, Any]) -> dict[str, Any] | None:
+    """Update only the model names, limits and program. None when OpenCode is not connected to LocalForge."""
+    provider = (existing.get("providers") or {}).get("localforge")
+    if not isinstance(provider, dict):
+        return None
+    fresh = ours["providers"]["localforge"]
+    provider = {**provider, "models": {**(provider.get("models") or {}), **fresh["models"]}}
+    provider["settings"] = {**(provider.get("settings") or {}), "baseURL": fresh["settings"]["baseURL"]}
+    agents = dict(existing.get("agents") or {})
+    for name in ("plan", "build"):
+        if isinstance(agents.get(name), dict):
+            agents[name] = {**agents[name], "request": ours["agents"][name]["request"]}
+    merged = {**existing, "providers": {**existing["providers"], "localforge": provider}}
+    tools = ((existing.get("mcp") or {}).get("servers") or {}).get("localforge")
+    if isinstance(tools, dict):  # the program moves when the desktop app brings its own
+        servers = {**existing["mcp"]["servers"]}
+        servers["localforge"] = {**tools, "command": ours["mcp"]["servers"]["localforge"]["command"]}
+        merged["mcp"] = {**existing["mcp"], "servers": servers}
+    return {**merged, "agents": agents} if agents else merged
 
 
 def merge_opencode(existing: dict[str, Any], ours: dict[str, Any]) -> dict[str, Any]:
@@ -60,9 +98,11 @@ def merge_opencode(existing: dict[str, Any], ours: dict[str, Any]) -> dict[str, 
 
 
 def cmd_init_opencode(args: argparse.Namespace) -> int:
+    from localforge import manage
+
     cfg = load_config(args.config)
     command = [str(Path(args.exe_path).expanduser().resolve()), "mcp"] if args.exe_path else self_command("mcp")
-    text = render_opencode(command, cfg.router_url)
+    text = render_opencode(command, cfg)
     target = opencode_config_path()
     existing = target.read_text(encoding="utf-8-sig") if target.is_file() else None
     if existing and existing.strip():
@@ -73,7 +113,14 @@ def cmd_init_opencode(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(f"error: cannot parse {target}: {exc}. Fix or move the file, then run this again.", file=sys.stderr)
             return 1
-        text = json.dumps(merge_opencode(current, parse_jsonc(text)), indent=2, ensure_ascii=False) + "\n"
+        merged = (refresh_opencode if args.refresh else merge_opencode)(current, parse_jsonc(text))
+        if merged is None or merged == current:
+            print("OpenCode is not connected to LocalForge" if merged is None else f"{target} is already up to date")
+            return 0
+        text = json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
+    elif args.refresh:
+        print("OpenCode is not connected to LocalForge")
+        return 0
     if args.dry_run:
         print(f"# dry run: would write {target}\n{text}")
         return 0
@@ -82,8 +129,75 @@ def cmd_init_opencode(args: argparse.Namespace) -> int:
         backup = target.with_name(f"{target.name}.{time.strftime('%Y%m%d-%H%M%S')}.bak")
         shutil.copy2(target, backup)
         print(f"backup: {backup}")
-    target.write_text(text, encoding="utf-8")
+    part = target.with_name(target.name + ".part")
+    part.unlink(missing_ok=True)
+    # The config can hold API keys, so nobody else may read it, not even while it is written.
+    with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as sink:
+        sink.write(text)
+    if existing is not None:
+        shutil.copymode(target, part)
+    part.replace(target)
     print(f"wrote {target}")
+    print(manage.reload_opencode())
+    return 0
+
+
+# -- setup, use, config -------------------------------------------------------------------------
+
+
+def _manage(name: str) -> Callable[[argparse.Namespace], int]:
+    def run(args: argparse.Namespace) -> int:
+        from localforge import manage
+
+        return getattr(manage, name)(args)
+
+    return run
+
+
+cmd_setup, cmd_use, cmd_config = _manage("cmd_setup"), _manage("cmd_use"), _manage("cmd_config")
+
+
+# -- models -------------------------------------------------------------------------------------
+
+
+def cmd_models(args: argparse.Namespace) -> int:
+    from localforge import hub
+    from localforge.hardware import probe
+
+    cfg = load_config(args.config)
+    hw = probe(vram_total_mib=cfg.hardware.vram_total_mib)
+    words = {"good": "fits", "slow": "slow here", "too-big": "too big", "unsupported": "not supported here"}
+    try:
+        if args.action == "download":
+            if not args.target or not args.file:
+                raise hub.HubError("Use: localforge models download OWNER/NAME FILE")
+
+            def show(step: dict[str, Any]) -> None:
+                if args.json:
+                    print(json.dumps(step), flush=True)
+                else:
+                    share = 100 * step["done"] / max(step["total"], 1)
+                    print(f"\r{step['state']:<13}{share:5.1f}%  {step['done'] / 1e9:.1f} GB", end="", flush=True)
+
+            path = hub.download(args.target, args.file, Path(args.dir) if args.dir else cfg.download_dir, show)
+            print(json.dumps({"state": "saved", "path": path.as_posix()}) if args.json else f"\nsaved {path}")
+            return 0
+        if args.action == "search":
+            result: Any = hub.search(args.target or "", hw)
+            rows = [f"{r['repo']}  ({r['downloads']:,} downloads)" for r in result]
+        elif args.action == "files":
+            result = hub.files(args.target or "", hw)
+            rows = [f"{r['size'] / 1e9:6.1f} GB  {words[r['fit']]:<19}{r['file']}" for r in result]
+        else:
+            result = hub.overview(cfg, hw)
+            rows = [f"folder: {result['folder']}", "installed:"]
+            rows += [f"  {r['size'] / 1e9:6.1f} GB  {words[r['fit']]:<19}{r['file']}" for r in result["installed"]]
+            rows.append("recommended for this computer:")
+            rows += [f"  {r['size'] / 1e9:6.1f} GB  {r['repo']} {r['file']}" for r in result["recommended"]]
+    except hub.HubError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result) if args.json else "\n".join(rows))
     return 0
 
 
@@ -100,7 +214,7 @@ def _reachable(url: str) -> bool:
 
 
 def doctor_report(config_path: str | None) -> dict[str, Any]:
-    from localforge.engines import find_binary
+    from localforge.paths import find_binary
     from localforge.hardware import compute_budget, probe, recommend_preset
 
     source = find_config(config_path)
@@ -110,7 +224,7 @@ def doctor_report(config_path: str | None) -> dict[str, Any]:
     with ThreadPoolExecutor(2) as pool:
         services = pool.map(_reachable, (f"{cfg.studio.comfyui_url}/system_stats", f"{cfg.router_url}/health"))
         comfyui, router = services
-    models = {}
+    models: dict[str, Any] = {}
     for role in ("planner", "builder"):
         model = cfg.model_for(role)
         budget = compute_budget(
@@ -118,6 +232,7 @@ def doctor_report(config_path: str | None) -> dict[str, Any]:
         )
         models[role] = {
             "path": model.path,
+            "name": model.display_name,
             "exists": bool(model.path and os.path.isfile(model.path)),
             "fallback_path": model.fallback_path,
             "max_context": budget.max_context,
@@ -477,7 +592,7 @@ def _check_hardware(_: Path) -> None:
     assert (cpu.vendor, cpu.gpu_available) == ("cpu", False)
     row = "Test GPU, 16384, 1024, 15360, 12.0"
     card = probe(lambda argv: row if argv[0] == "nvidia-smi" else None, ram_mib=1)
-    assert card.is_blackwell and compute_budget(card).vram_reserve_mib == 1792
+    assert card.is_blackwell and compute_budget(card).vram_reserve_mib == 1024
     expected = {24000: (131072, 131072), 12000: (65536, 131072), 8000: (32768, 65536), 4000: (16384, 16384)}
     for free, contexts in expected.items():
         hw = HardwareProfile("amd", "Test GPU", True, 0, free, 0, free)
@@ -573,10 +688,10 @@ def _check_mcp(folder: Path) -> None:
 
 def _check_resources(_: Path) -> None:
     presets = sorted(presets_dir().glob("*.yaml"))
-    assert len(presets) == 6, presets
+    assert len(presets) == 8, presets
     for preset in presets:
         load_config(preset)
-    config = parse_jsonc(render_opencode(["localforge", "mcp"], "http://127.0.0.1:8080"))
+    config = parse_jsonc(render_opencode(["localforge", "mcp"], Config()))
     assert config["mcp"]["servers"]["localforge"]["command"] == ["localforge", "mcp"]
 
 
@@ -639,6 +754,28 @@ def build_parser() -> argparse.ArgumentParser:
     init = add("init-opencode", cmd_init_opencode, "Connect OpenCode to LocalForge")
     init.add_argument("--dry-run", action="store_true", help="print the result without writing it")
     init.add_argument("--exe-path", help="LocalForge executable that OpenCode should start")
+    init.add_argument("--refresh", action="store_true", help="only update model names and limits, if connected")
+    setup = add("setup", cmd_setup, "Set up everything: engines, a model and OpenCode")
+    setup.add_argument("--yes", action="store_true", help="download without asking")
+    setup.add_argument("--engines", action="store_true", help="only install the engines")
+    setup.add_argument("--reinstall", action="store_true", help="install the engines even if they were found")
+    setup.add_argument("--check", action="store_true", help="only show which engines are here")
+    setup.add_argument("--model", default="auto", help="a file name, none, or auto (default)")
+    setup.add_argument("--no-opencode", action="store_true", help="do not change the OpenCode settings")
+    setup.add_argument("--json", action="store_true", help="machine-readable; with --engines or --check")
+    use = add("use", cmd_use, "Choose the model that plans and builds")
+    use.add_argument("model", help="a downloaded model, by name or file")
+    use.add_argument("--role", choices=("both", "planner", "builder"), default="both")
+    config = add("config", cmd_config, "Show or change the settings")
+    config.add_argument("action", choices=("show", "get", "set", "unset", "path"), nargs="?", default="show")
+    config.add_argument("key", nargs="?", help="for example models.builder.name")
+    config.add_argument("value", nargs="?")
+    models = add("models", cmd_models, "List, search and download models from Hugging Face")
+    models.add_argument("action", choices=("list", "search", "files", "download"), nargs="?", default="list")
+    models.add_argument("target", nargs="?", help="words to search for, or OWNER/NAME")
+    models.add_argument("file", nargs="?", help="the file to download")
+    models.add_argument("--dir", help="folder for the download (default: where the current models are)")
+    models.add_argument("--json", action="store_true")
     doctor = add("doctor", cmd_doctor, "Show the detected hardware, engines and config")
     doctor.add_argument("--json", action="store_true")
     doctor.add_argument("--write-config", metavar="PATH", help="create a config from a preset (never overwrites)")
