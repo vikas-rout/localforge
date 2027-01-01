@@ -313,7 +313,7 @@ async function mock(command: string, args: Record<string, unknown> = {}): Promis
       return send("autostart", sample.autostart);
     case "app_info":
       return {
-        version: "0.2.1",
+        version: "0.2.2",
         localforgePath: "/usr/local/bin/localforge",
         opencodeApp: "/Applications/OpenCode.app",
         configPath: sample.config.path,
