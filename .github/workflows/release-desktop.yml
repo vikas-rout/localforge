@@ -1,0 +1,149 @@
+# A v* tag builds every installer and publishes one GitHub release when all builds have passed.
+# "Run workflow" builds the same files as downloadable artifacts, without a release.
+name: Release desktop app
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-desktop-${{ github.ref }}
+
+jobs:
+  draft:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches the app version
+        run: |
+          version="$(jq -r .version desktop-ui/package.json)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag $TAG does not match version $version in desktop-ui/package.json"
+            exit 1
+          fi
+      - name: Create the draft
+        run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --generate-notes --title "LocalForge $TAG"
+
+  desktop:
+    name: Desktop (${{ matrix.os }})
+    needs: draft
+    if: ${{ !cancelled() && needs.draft.result != 'failure' }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            args: ""
+            bundles: desktop-ui/src-tauri/target/release/bundle
+          - os: macos-latest
+            args: --target universal-apple-darwin
+            bundles: desktop-ui/src-tauri/target/universal-apple-darwin/release/bundle
+          - os: ubuntu-latest
+            args: ""
+            bundles: desktop-ui/src-tauri/target/release/bundle
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop-ui
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop-ui/package-lock.json
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Add both Mac processors
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential file libayatana-appindicator3-dev librsvg2-dev libwebkit2gtk-4.1-dev patchelf xdg-utils
+      - run: npm ci
+      # Also checks the types. The Rust build needs the finished page.
+      - run: npm run build
+      - name: Test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Build installers
+        run: npm run tauri -- build ${{ matrix.args }}
+      - name: Keep the files of a manual run
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            ${{ matrix.bundles }}/msi/*.msi
+            ${{ matrix.bundles }}/nsis/*.exe
+            ${{ matrix.bundles }}/dmg/*.dmg
+            ${{ matrix.bundles }}/appimage/*.AppImage
+            ${{ matrix.bundles }}/deb/*.deb
+      - name: Add the files to the release
+        if: github.ref_type == 'tag'
+        working-directory: ${{ matrix.bundles }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          shopt -s nullglob
+          files=(msi/*.msi nsis/*.exe dmg/*.dmg appimage/*.AppImage deb/*.deb)
+          if [ ${#files[@]} -eq 0 ]; then echo "::error::No installer was built"; exit 1; fi
+          gh release upload "$TAG" "${files[@]}" --clobber
+
+  # The README links to localforge.exe in the latest release, so every release must contain it.
+  server:
+    name: localforge.exe
+    needs: draft
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Build and smoke-test
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install --quiet -e ".[dev]"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          powershell -ExecutionPolicy Bypass -File .\scripts\build_exe.ps1
+      - name: Add the files to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload $env:TAG dist/localforge.exe scripts/setup_localforge.ps1 --clobber
+
+  publish:
+    name: Publish
+    needs: [draft, desktop, server]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release edit "$TAG" --draft=false
