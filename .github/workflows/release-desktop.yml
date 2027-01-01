@@ -5,6 +5,7 @@ name: Release desktop app
 on:
   push:
     tags: ["v*"]
+    branches: ["upgrade/**"]  # test builds: only a tag publishes
   workflow_dispatch:
 
 permissions:
